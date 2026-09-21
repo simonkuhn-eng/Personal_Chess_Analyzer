@@ -1,0 +1,529 @@
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { GameAnalysis, AppSettings, PlayerStats, ArchiveItem } from './types/chess';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { Chessboard } from './components/Chessboard';
+import { EvalBar } from './components/EvalBar';
+import { EvalChart } from './components/EvalChart';
+import { ReviewPanel } from './components/ReviewPanel';
+import { PgnImportModal } from './components/PgnImportModal';
+import { ChessComImportModal } from './components/ChessComImportModal';
+import { TrainingModal } from './components/TrainingModal';
+import { TrainingDeckView } from './components/TrainingDeckView';
+import { OpeningTrainerView } from './components/OpeningTrainerView';
+import { ArchiveView } from './components/ArchiveView';
+import { AnalyticsDashboard } from './components/AnalyticsDashboard';
+import { SettingsModal } from './components/SettingsModal';
+import { TopMovesPanel } from './components/TopMovesPanel';
+import { sounds } from './utils/sound';
+import {
+  Sparkles,
+  FolderKanban,
+  Brain,
+  Plus,
+  Settings as SettingsIcon,
+  Crown,
+  Layers,
+  BookOpen,
+} from 'lucide-react';
+
+const DEFAULT_SETTINGS: AppSettings = {
+  playerName: 'PlayerA',
+  stockfishPath: 'engine/stockfish.exe',
+  engineDepth: 14,
+  soundEnabled: true,
+  theme: 'chesscom-green',
+};
+
+export const App: React.FC = () => {
+  const [activeTab, setActiveTab] = useState<'review' | 'archive' | 'analytics' | 'training' | 'openings'>('review');
+  const [currentGame, setCurrentGame] = useState<GameAnalysis | null>(null);
+  const [currentPly, setCurrentPly] = useState<number>(0);
+  const [isFlipped, setIsFlipped] = useState<boolean>(false);
+  const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const [topMoves, setTopMoves] = useState<Array<{ uci: string; scoreCp: number; mate?: number; pv: string[] }>>([]);
+  const [topMovesLoading, setTopMovesLoading] = useState(false);
+
+  // Modals
+  const [isImportOpen, setIsImportOpen] = useState<boolean>(false);
+  const [reanalyzePgn, setReanalyzePgn] = useState<string | undefined>(undefined);
+  const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
+  const [isTrainingOpen, setIsTrainingOpen] = useState<boolean>(false);
+  const [isChessComOpen, setIsChessComOpen] = useState<boolean>(false);
+
+  // Stored state
+  const [gamesList, setGamesList] = useState<ArchiveItem[]>([]);
+  const [trainingGames, setTrainingGames] = useState<GameAnalysis[]>([]);
+  const [playerStats, setPlayerStats] = useState<PlayerStats | null>(null);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [engineStatus, setEngineStatus] = useState<{ installed: boolean; path: string; engineName: string }>({
+    installed: false,
+    path: 'engine/stockfish.exe',
+    engineName: 'Stockfish',
+  });
+
+  const getElectron = () => {
+    return window.electronAPI;
+  };
+
+  // Wurde die neueste Partie schon einmal automatisch geladen? (verhindert Reload-Schleifen)
+  const autoLoadedRef = useRef(false);
+
+  // Refresh DB and stats
+  const refreshData = useCallback(async () => {
+    const api = getElectron();
+    if (api) {
+      try {
+        const games = await api.db.getGames();
+        setGamesList(games || []);
+
+        const appSettings = await api.settings.get();
+        if (appSettings) {
+          setSettings(appSettings);
+          sounds.enabled = appSettings.soundEnabled ?? true;
+        }
+
+        const playerName = appSettings?.playerName || 'PlayerA';
+        const stats = await api.db.getPlayerStats(playerName);
+        setPlayerStats(stats);
+
+        const status = await api.engine.getStatus();
+        if (status) {
+          setEngineStatus(status);
+        }
+
+        // Auto-load the latest game exactly once on startup
+        if (!autoLoadedRef.current && games && games.length > 0) {
+          autoLoadedRef.current = true;
+          const latest = await api.db.getGame(games[0].id);
+          if (latest) {
+            setCurrentGame(latest);
+            setCurrentPly(0);
+            setIsFlipped(latest.black.toLowerCase().includes(playerName.toLowerCase()) && !latest.white.toLowerCase().includes(playerName.toLowerCase()));
+          }
+        }
+      } catch (err) {
+        console.error('Failed to load initial data:', err);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshData();
+  }, [refreshData]);
+
+  useEffect(() => {
+    if (!currentGame) return;
+    const playerName = settings.playerName.trim().toLowerCase();
+    const isUserBlack = currentGame.black.trim().toLowerCase() === playerName;
+    const isUserWhite = currentGame.white.trim().toLowerCase() === playerName;
+    if (isUserBlack || isUserWhite) setIsFlipped(isUserBlack);
+  }, [currentGame, settings.playerName]);
+
+  useEffect(() => {
+    if (activeTab !== 'training') return;
+    const api = getElectron();
+    if (!api) return;
+    Promise.all((gamesList || []).map((game) => api.db.getGame(game.id)))
+      .then((games: Array<GameAnalysis | null>) => setTrainingGames(games.filter((game): game is GameAnalysis => Boolean(game))))
+      .catch(() => setTrainingGames([]));
+  }, [activeTab, gamesList]);
+
+  // Autoplay moves loop
+  useEffect(() => {
+    if (!isPlaying || !currentGame) return;
+
+    const interval = setInterval(() => {
+      setCurrentPly((prev) => {
+        if (prev >= currentGame.moves.length) {
+          setIsPlaying(false);
+          return prev;
+        }
+        return prev + 1;
+      });
+    }, 1200);
+
+    return () => clearInterval(interval);
+  }, [isPlaying, currentGame]);
+
+  // Keyboard navigation
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (isImportOpen || isSettingsOpen || isTrainingOpen) return;
+      if (activeTab !== 'review' || !currentGame) return;
+
+      if (e.key === 'ArrowLeft') {
+        setCurrentPly((p) => Math.max(0, p - 1));
+      } else if (e.key === 'ArrowRight') {
+        setCurrentPly((p) => Math.min(currentGame.moves.length, p + 1));
+      } else if (e.key === 'ArrowUp' || e.key === 'Home') {
+        setCurrentPly(0);
+      } else if (e.key === 'ArrowDown' || e.key === 'End') {
+        setCurrentPly(currentGame.moves.length);
+      } else if (e.key === ' ') {
+        e.preventDefault();
+        setIsPlaying((p) => !p);
+      } else if (e.key.toLowerCase() === 'f') {
+        setIsFlipped((f) => !f);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [activeTab, currentGame, isImportOpen, isSettingsOpen, isTrainingOpen]);
+
+  // Handle Game completion from PgnImportModal
+  const handleAnalysisComplete = async (analyzedGame: GameAnalysis, closeAfter = true) => {
+    setCurrentGame(analyzedGame);
+    setCurrentPly(0);
+    if (closeAfter) {
+      setIsImportOpen(false);
+      setReanalyzePgn(undefined);
+    }
+    setActiveTab('review');
+
+    // Automatically orient board to user's perspective
+    const isUserBlack =
+      analyzedGame.black.toLowerCase().includes(settings.playerName.toLowerCase()) &&
+      !analyzedGame.white.toLowerCase().includes(settings.playerName.toLowerCase());
+    setIsFlipped(isUserBlack);
+
+    // Save to local database
+    const api = getElectron();
+    if (api) {
+      await api.db.saveGame(analyzedGame);
+      refreshData();
+    }
+  };
+
+  const handleReanalyze = () => {
+    if (!currentGame) return;
+    setReanalyzePgn(currentGame.pgn);
+    setIsImportOpen(true);
+  };
+
+  // Open game from archive
+  const handleOpenGame = async (id: string) => {
+    const api = getElectron();
+    if (api) {
+      const fullGame = await api.db.getGame(id);
+      if (fullGame) {
+        setCurrentGame(fullGame);
+        setCurrentPly(0);
+        const isUserBlack =
+          fullGame.black.toLowerCase().includes(settings.playerName.toLowerCase()) &&
+          !fullGame.white.toLowerCase().includes(settings.playerName.toLowerCase());
+        setIsFlipped(isUserBlack);
+        setActiveTab('review');
+      }
+    }
+  };
+
+  // Delete game from archive
+  const handleDeleteGame = async (id: string) => {
+    const api = getElectron();
+    if (api) {
+      await api.db.deleteGame(id);
+      if (currentGame?.id === id) {
+        setCurrentGame(null);
+      }
+      refreshData();
+    }
+  };
+
+  // Settings Save
+  const handleSaveSettings = async (newSettings: Partial<AppSettings>) => {
+    const api = getElectron();
+    if (api) {
+      const updated = await api.settings.save(newSettings);
+      setSettings(updated);
+      sounds.enabled = updated.soundEnabled ?? true;
+      refreshData();
+    }
+  };
+
+  // Current position on board
+  const currentFen =
+    !currentGame || currentPly === 0
+      ? currentGame?.moves[0]?.fenBefore || 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'
+      : currentGame.moves[currentPly - 1].fenAfter;
+
+  useEffect(() => {
+    const api = getElectron();
+    if (!api || !currentGame) {
+      setTopMoves([]);
+      return;
+    }
+
+    let cancelled = false;
+    setTopMovesLoading(true);
+    api.engine.evaluateFenMultiPv(currentFen, settings.engineDepth, 3)
+      .then((result: { moves?: Array<{ uci: string; scoreCp: number; mate?: number; pv: string[] }> }) => {
+        if (!cancelled) setTopMoves(result.moves || []);
+      })
+      .catch(() => {
+        if (!cancelled) setTopMoves([]);
+      })
+      .finally(() => {
+        if (!cancelled) setTopMovesLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentFen, currentGame, settings.engineDepth]);
+
+  const currentMove = currentPly > 0 && currentGame ? currentGame.moves[currentPly - 1] : null;
+
+  const lastMoveHighlight = currentMove
+    ? {
+        from: currentMove.from,
+        to: currentMove.to,
+        quality: currentMove.quality,
+      }
+    : null;
+
+  // Best move arrow
+  const bestMoveArrow =
+    currentMove && currentMove.evalBefore.bestMoveUci
+      ? {
+          from: currentMove.evalBefore.bestMoveUci.substring(0, 2),
+          to: currentMove.evalBefore.bestMoveUci.substring(2, 4),
+        }
+      : null;
+
+  const currentPositionEval = currentMove?.evalAfter || currentGame?.moves[0]?.evalBefore;
+  const currentScoreCp = currentPositionEval?.scoreCp || 0;
+  const currentMate = currentPositionEval?.mate;
+
+  return (
+    <div className="app-container">
+      {/* Top Navigation */}
+      <header className="top-nav">
+        <div className="brand-section">
+          <div className="brand-title">
+            <Crown size={22} color="#81b64c" />
+            <span>Chess Analyzer</span>
+          </div>
+          <span className="brand-badge">{settings.playerName}</span>
+        </div>
+
+        {/* Navigation Tabs */}
+        <nav className="nav-links">
+          <button
+            className={`nav-btn ${activeTab === 'review' ? 'active' : ''}`}
+            onClick={() => setActiveTab('review')}
+          >
+            <Sparkles size={16} />
+            <span>Partie Review</span>
+          </button>
+          <button
+            className={`nav-btn ${activeTab === 'archive' ? 'active' : ''}`}
+            onClick={() => setActiveTab('archive')}
+          >
+            <FolderKanban size={16} />
+            <span>Archiv ({gamesList.length})</span>
+          </button>
+          <button
+            className={`nav-btn ${activeTab === 'analytics' ? 'active' : ''}`}
+            onClick={() => setActiveTab('analytics')}
+          >
+            <Brain size={16} />
+            <span>Fehler-Diagnostik</span>
+          </button>
+          <button
+            className={`nav-btn ${activeTab === 'training' ? 'active' : ''}`}
+            onClick={() => setActiveTab('training')}
+          >
+            <Layers size={16} />
+            <span>Fehlerkarten</span>
+          </button>
+          <button
+            className={`nav-btn ${activeTab === 'openings' ? 'active' : ''}`}
+            onClick={() => setActiveTab('openings')}
+          >
+            <BookOpen size={16} />
+            <span>Eröffnungen</span>
+          </button>
+        </nav>
+
+        {/* Right Tools */}
+        <div className="nav-right">
+          {/* Stockfish Status Pill */}
+          <div className="engine-status-pill" title={`Stockfish UCI Pfad: ${engineStatus.path}`}>
+            <span className={`engine-status-dot ${engineStatus.installed ? 'ready' : 'warning'}`} />
+            <span>{engineStatus.installed ? engineStatus.engineName : 'Fallback Engine'}</span>
+          </div>
+
+          <button className="btn-primary" onClick={() => setIsImportOpen(true)} style={{ padding: '7px 14px' }}>
+            <Plus size={16} />
+            <span>PGN analysieren</span>
+          </button>
+
+          <button className="btn-icon" onClick={() => setIsSettingsOpen(true)} title="Einstellungen">
+            <SettingsIcon size={18} />
+          </button>
+        </div>
+      </header>
+
+      {/* Main Content Workspace */}
+      <main className="workspace">
+        <ErrorBoundary key={activeTab}>
+        {activeTab === 'review' && (
+          currentGame ? (
+            <div className="review-layout">
+              {/* Left Board Column */}
+              <div className="board-column">
+                <EvalBar
+                  scoreCp={currentScoreCp}
+                  mate={currentMate}
+                  isFlipped={isFlipped}
+                />
+                <div className="board-stage">
+                  <div className="board-player-label board-player-top">
+                    <strong>{isFlipped ? currentGame.white : currentGame.black}</strong>
+                    <span>{isFlipped ? 'Weiß' : 'Schwarz'}</span>
+                  </div>
+                  <Chessboard
+                    fen={currentFen}
+                    isFlipped={isFlipped}
+                    lastMove={lastMoveHighlight}
+                    bestMoveArrow={bestMoveArrow}
+                    interactive={false}
+                  />
+                  <div className="board-player-label board-player-bottom">
+                    <strong>{isFlipped ? currentGame.black : currentGame.white}</strong>
+                    <span>{isFlipped ? 'Schwarz' : 'Weiß'}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="right-side-column">
+                <div className="review-tools-column">
+                  <TopMovesPanel
+                    fen={currentFen}
+                    topMoves={topMoves}
+                    isLoading={topMovesLoading}
+                    depth={settings.engineDepth}
+                    currentEvalCp={currentScoreCp}
+                    currentEvalMate={currentMate}
+                  />
+                  <EvalChart
+                    moves={currentGame.moves}
+                    currentPly={currentPly}
+                    onSelectPly={(ply) => setCurrentPly(ply)}
+                  />
+                </div>
+                <ReviewPanel
+                  game={currentGame}
+                  targetPlayer={settings.playerName}
+                  currentPly={currentPly}
+                  onSelectPly={(ply) => setCurrentPly(ply)}
+                  onFlipBoard={() => setIsFlipped((f) => !f)}
+                  onStartTraining={() => setIsTrainingOpen(true)}
+                  isPlaying={isPlaying}
+                  onTogglePlay={() => setIsPlaying((p) => !p)}
+                  onReanalyze={handleReanalyze}
+                />
+              </div>
+            </div>
+          ) : (
+            <div
+              style={{
+                flex: 1,
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: '#a8a6a0',
+              }}
+            >
+              <Crown size={64} color="#81b64c" style={{ marginBottom: '16px' }} />
+              <h2 style={{ color: '#ffffff', marginBottom: '8px' }}>Willkommen beim Personal Chess Analyzer</h2>
+              <p style={{ maxWidth: '440px', textAlign: 'center', lineHeight: '1.5', marginBottom: '20px' }}>
+                Füge dein PGN aus einer Partie von chess.com oder Lichess ein, um die Partie vollautomatisch mit Stockfish im chess.com-Stil auswerten zu lassen.
+              </p>
+              <button className="btn-primary" onClick={() => setIsImportOpen(true)} style={{ padding: '12px 24px' }}>
+                <Plus size={18} />
+                <span>Erste Partie importieren</span>
+              </button>
+            </div>
+          )
+        )}
+
+        {activeTab === 'archive' && (
+          <ArchiveView
+            games={gamesList}
+            onOpenGame={handleOpenGame}
+            onDeleteGame={handleDeleteGame}
+            onNewImport={() => setIsImportOpen(true)}
+            onChessComImport={() => setIsChessComOpen(true)}
+            targetPlayer={settings.playerName}
+          />
+        )}
+
+        {activeTab === 'analytics' && (
+          <AnalyticsDashboard
+            stats={playerStats}
+            targetPlayer={settings.playerName}
+          />
+        )}
+
+        {activeTab === 'training' && (
+          <TrainingDeckView games={trainingGames} targetPlayer={settings.playerName} />
+        )}
+
+        {activeTab === 'openings' && <OpeningTrainerView />}
+        </ErrorBoundary>
+      </main>
+
+      {/* Modals */}
+      {isImportOpen && (
+        <PgnImportModal
+          initialPgn={reanalyzePgn}
+          onClose={() => { setIsImportOpen(false); setReanalyzePgn(undefined); }}
+          onAnalysisComplete={handleAnalysisComplete}
+          defaultPlayerName={settings.playerName}
+          defaultDepth={settings.engineDepth}
+        />
+      )}
+
+      {isTrainingOpen && currentGame && (
+        <TrainingModal
+          game={currentGame}
+          targetPlayer={settings.playerName}
+          onClose={() => setIsTrainingOpen(false)}
+        />
+      )}
+
+      {isChessComOpen && (
+        <ChessComImportModal
+          playerName={settings.playerName}
+          depth={settings.engineDepth}
+          onClose={() => setIsChessComOpen(false)}
+          onGamesSaved={(lastGame) => {
+            if (lastGame) {
+              setCurrentGame(lastGame);
+              setCurrentPly(0);
+            }
+            refreshData();
+          }}
+        />
+      )}
+
+      {isSettingsOpen && (
+        <SettingsModal
+          settings={settings}
+          engineStatus={engineStatus}
+          onClose={() => setIsSettingsOpen(false)}
+          onSave={handleSaveSettings}
+          onOpenEngineFolder={() => getElectron()?.engine.openEngineFolder()}
+          onSelectStockfishFile={async () => {
+            const chosen = (await getElectron()?.engine.selectStockfishFile()) ?? null;
+            if (chosen) refreshData();
+            return chosen;
+          }}
+        />
+      )}
+    </div>
+  );
+};

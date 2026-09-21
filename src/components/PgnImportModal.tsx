@@ -1,0 +1,308 @@
+import React, { useRef, useState } from 'react';
+import { analyzePgnGame, AnalysisCancelledError } from '../utils/analyzeGame';
+import { extractMovesFromPgn, gameFingerprint } from '../utils/pgn';
+import { GameAnalysis } from '../types/chess';
+import { X, Play, FileText, Loader2, CloudDownload, Ban } from 'lucide-react';
+
+interface PgnImportModalProps {
+  onClose: () => void;
+  onAnalysisComplete: (game: GameAnalysis, closeAfter?: boolean) => void;
+  defaultPlayerName: string;
+  defaultDepth?: number;
+  initialPgn?: string;
+}
+
+// Fenster für den Chess.com-Schnellimport: letzte 30 Tage
+const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+
+export const PgnImportModal: React.FC<PgnImportModalProps> = ({
+  onClose,
+  onAnalysisComplete,
+  defaultPlayerName,
+  defaultDepth = 14,
+  initialPgn,
+}) => {
+  const [pgnText, setPgnText] = useState(initialPgn || '');
+  const [depth, setDepth] = useState<number>(defaultDepth);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [progress, setProgress] = useState({ current: 0, total: 0 });
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [isFetching, setIsFetching] = useState(false);
+  const [batch, setBatch] = useState<{ current: number; total: number } | null>(null);
+  const [cancelRequested, setCancelRequested] = useState(false);
+  const cancelRef = useRef(false);
+
+  const requestCancel = () => {
+    cancelRef.current = true;
+    setCancelRequested(true);
+  };
+
+  const resetCancel = () => {
+    cancelRef.current = false;
+    setCancelRequested(false);
+  };
+
+  const handleStartAnalysis = async () => {
+    if (!pgnText.trim()) {
+      setErrorMsg('Bitte füge einen PGN-Text ein.');
+      return;
+    }
+
+    setErrorMsg(null);
+    setStatusMsg(null);
+    resetCancel();
+    setBatch(null);
+    setIsAnalyzing(true);
+
+    try {
+      const game = await analyzePgnGame(
+        pgnText,
+        depth,
+        (current, total) => setProgress({ current, total }),
+        () => cancelRef.current,
+      );
+      setIsAnalyzing(false);
+      onAnalysisComplete(game, true);
+    } catch (err: unknown) {
+      setIsAnalyzing(false);
+      if (err instanceof AnalysisCancelledError) {
+        setStatusMsg('Analyse abgebrochen.');
+      } else {
+        setErrorMsg((err as Error).message || 'Fehler beim Analysieren des PGNs');
+      }
+    }
+  };
+
+  const handleChessComImport = async () => {
+    const api = window.electronAPI;
+    if (!api) {
+      setErrorMsg('Chess.com-Import ist nur in der Desktop-App verfügbar.');
+      return;
+    }
+
+    setErrorMsg(null);
+    setStatusMsg(null);
+    resetCancel();
+    setBatch(null);
+    setIsFetching(true);
+
+    try {
+      // Letzte 30 Tage: aktueller Monat + Vormonat laden (Archivgrenze überlappen immer)
+      const now = new Date();
+      const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      const [currentGames, prevGames] = await Promise.all([
+        api.chesscom.fetchGames(defaultPlayerName, now.getFullYear(), now.getMonth() + 1),
+        api.chesscom.fetchGames(defaultPlayerName, prev.getFullYear(), prev.getMonth() + 1),
+      ]);
+
+      setIsFetching(false);
+      if (cancelRef.current) return;
+
+      // Nur Partien der letzten 30 Tage
+      const cutoff = Date.now() - THIRTY_DAYS_MS;
+      const recent = [...currentGames, ...prevGames].filter((g) => !g.endTime || g.endTime * 1000 >= cutoff);
+
+      // Duplikate entfernen: bereits gespeicherte + doppelte im selben Batch
+      const existing = new Set(await api.db.getFingerprints());
+      const seenInBatch = new Set<string>();
+      const fresh = recent
+        .filter((g) => {
+          let fp = '';
+          try {
+            fp = gameFingerprint(g.white, g.black, extractMovesFromPgn(g.pgn).map((mv) => mv.uci), g.pgn);
+          } catch {
+            fp = '';
+          }
+          if (!fp || existing.has(fp) || seenInBatch.has(fp)) return false;
+          seenInBatch.add(fp);
+          return true;
+        })
+        .sort((a, b) => (a.endTime || 0) - (b.endTime || 0)); // älteste zuerst
+
+      if (fresh.length === 0) {
+        setStatusMsg('Keine neuen Partien in den letzten 30 Tagen — alles bereits geladen.');
+        return;
+      }
+      if (cancelRef.current) return;
+
+      // Sofort analysieren + speichern
+      setIsAnalyzing(true);
+      let saved = 0;
+      let failed = 0;
+      let cancelled = false;
+
+      for (let i = 0; i < fresh.length; i++) {
+        if (cancelRef.current) {
+          cancelled = true;
+          break;
+        }
+        setBatch({ current: i + 1, total: fresh.length });
+        try {
+          const analyzed = await analyzePgnGame(
+            fresh[i].pgn,
+            depth,
+            (current, total) => setProgress({ current, total }),
+            () => cancelRef.current,
+          );
+          await onAnalysisComplete(analyzed, false);
+          saved++;
+        } catch (err: unknown) {
+          if (err instanceof AnalysisCancelledError) {
+            cancelled = true;
+            break;
+          }
+          console.error('Chess.com-Import: Partie fehlgeschlagen', err);
+          failed++;
+        }
+      }
+
+      setIsAnalyzing(false);
+      setBatch(null);
+
+      if (cancelled) {
+        setStatusMsg(`Abgebrochen — ${saved} von ${fresh.length} Partien gespeichert.`);
+      } else if (failed > 0) {
+        setStatusMsg(`${saved} Partien gespeichert, ${failed} übersprungen (Fehler).`);
+      } else {
+        onClose();
+      }
+    } catch (err: unknown) {
+      setIsFetching(false);
+      setIsAnalyzing(false);
+      setBatch(null);
+      setErrorMsg((err as Error).message || 'Chess.com-Partien konnten nicht geladen werden.');
+    }
+  };
+
+  return (
+    <div className="modal-backdrop">
+      <div className="modal-content" style={{ maxWidth: '620px' }}>
+        {/* Header */}
+        <div className="modal-header">
+          <h2 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <FileText size={20} color="#81b64c" />
+            <span>PGN analysieren</span>
+          </h2>
+          {!isAnalyzing && !isFetching && (
+            <button className="btn-icon" onClick={onClose}>
+              <X size={18} />
+            </button>
+          )}
+        </div>
+
+        {/* Text Area */}
+        <div style={{ marginBottom: '14px' }}>
+          <label style={{ display: 'block', fontSize: '0.85rem', color: '#a8a6a0', marginBottom: '6px' }}>
+            Füge deinen PGN-Text von Chess.com oder Lichess hier ein:
+          </label>
+          <textarea
+            value={pgnText}
+            onChange={(e) => setPgnText(e.target.value)}
+            disabled={isAnalyzing || isFetching}
+            placeholder="[Event &quot;Live Chess&quot;]&#10;1. e4 e5 2. Nf3 Nc6..."
+            style={{
+              width: '100%',
+              height: '180px',
+              backgroundColor: '#161512',
+              border: '1px solid #2e2b24',
+              borderRadius: '8px',
+              color: '#ffffff',
+              padding: '12px',
+              fontFamily: 'monospace',
+              fontSize: '0.85rem',
+              resize: 'vertical',
+            }}
+          />
+        </div>
+
+        {/* Depth & Quick Sample Options */}
+        <div className="pgn-options-row">
+          <div className="pgn-depth-group">
+            <span>Tiefe:</span>
+            <select
+              value={depth}
+              onChange={(e) => setDepth(Number(e.target.value))}
+              disabled={isAnalyzing}
+            >
+              <option value={12}>Schnell (Tiefe 12)</option>
+              <option value={14}>Ausgewogen (Tiefe 14 - Empfohlen)</option>
+              <option value={18}>Tiefgründig (Tiefe 18)</option>
+            </select>
+          </div>
+
+          <button
+            type="button"
+            className="btn-secondary btn-sm"
+            disabled={isAnalyzing || isFetching}
+            onClick={handleChessComImport}
+          >
+            {isFetching ? <Loader2 size={14} className="spin" /> : <CloudDownload size={14} />}
+            {isFetching ? 'Lade...' : `Chess.com-Partien laden (${defaultPlayerName})`}
+          </button>
+        </div>
+
+        {statusMsg && (
+          <div style={{ background: '#2d4a1e', border: '1px solid #4a7a2e', color: '#b5d48a', padding: '9px 12px', borderRadius: '8px', fontSize: '0.82rem', marginBottom: '14px' }}>
+            {statusMsg}
+          </div>
+        )}
+
+        {errorMsg && (
+          <div style={{ background: '#ca343122', border: '1px solid #ca3431', color: '#ff7b78', padding: '10px 14px', borderRadius: '8px', marginBottom: '16px', fontSize: '0.85rem' }}>
+            {errorMsg}
+          </div>
+        )}
+
+        {/* Progress Bar when analyzing */}
+        {isAnalyzing && (
+          <div style={{ marginBottom: '18px' }}>
+            <div className="pgn-progress-row">
+              <span className="pgn-progress-label">
+                <Loader2 size={14} className="spin" />
+                {batch
+                  ? `Partie ${batch.current} von ${batch.total} · Zug ${progress.current}/${progress.total}`
+                  : `Stockfish analysiert Partie... Zug ${progress.current} von ${progress.total}`}
+              </span>
+              <button type="button" className="btn-cancel" onClick={requestCancel} disabled={cancelRequested}>
+                <Ban size={14} /> {cancelRequested ? 'Abbrechen...' : 'Abbrechen'}
+              </button>
+            </div>
+            <div style={{ width: '100%', height: '8px', background: '#24231e', borderRadius: '4px', overflow: 'hidden' }}>
+              <div
+                style={{
+                  height: '100%',
+                  background: '#81b64c',
+                  width: `${(progress.current / (progress.total || 1)) * 100}%`,
+                  transition: 'width 0.15s ease',
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Submit */}
+        <div style={{ display: 'flex', gap: '10px' }}>
+          <button
+            className="btn-primary"
+            disabled={isAnalyzing || isFetching || !pgnText.trim()}
+            onClick={handleStartAnalysis}
+            style={{ flex: 1, padding: '12px' }}
+          >
+            {isAnalyzing ? (
+              <>
+                <Loader2 size={18} />
+                <span>Analysiere ({progress.current}/{progress.total})...</span>
+              </>
+            ) : (
+              <>
+                <Play size={18} />
+                <span>Analyse starten</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

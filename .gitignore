@@ -1,0 +1,34 @@
+# Abhängigkeiten
+node_modules/
+
+# Build-Ausgaben
+dist/
+dist-electron/
+release/
+
+# Stockfish-Binaries (downloadbar, siehe engine/README.txt)
+engine/stockfish.exe
+engine/stockfish/
+
+# Logs & temporäre Dateien
+*.log
+npm-debug.log*
+tmp/
+temp/
+
+# Umgebungsvariablen / Secrets
+.env
+.env.*
+!.env.example
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+
+# Lokale Datenbanken / Nutzerdaten (falls je im Projektordner)
+*.sqlite
+*.sqlite3

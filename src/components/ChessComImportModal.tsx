@@ -1,0 +1,354 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ChessComGameSummary } from '../types/electron';
+import { GameAnalysis } from '../types/chess';
+import { extractMovesFromPgn, gameFingerprint } from '../utils/pgn';
+import { analyzePgnGame } from '../utils/analyzeGame';
+import { CloudDownload, Loader2, RefreshCcw, X, CheckCircle2, XCircle, ChevronLeft, ChevronRight } from 'lucide-react';
+
+interface ChessComImportModalProps {
+  playerName: string;
+  depth: number;
+  onClose: () => void;
+  /** Wird nach erfolgreichem Speichern aufgerufen (App aktualisiert Archiv/Review). */
+  onGamesSaved: (lastGame: GameAnalysis | null) => void;
+}
+
+interface MonthEntry extends ChessComGameSummary {
+  fp: string;
+  isNew: boolean;
+  selected: boolean;
+  analyzable: boolean;
+  moveCount: number;
+}
+
+const MONTH_NAMES = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+
+// Fingerprint-Logik lebt jetzt in utils/pgn.ts (gameFingerprint) —
+// identische Formel wie electron/db.ts.
+
+export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
+  playerName,
+  depth,
+  onClose,
+  onGamesSaved,
+}) => {
+  const now = new Date();
+  const [username, setUsername] = useState(playerName);
+  const [year, setYear] = useState(now.getFullYear());
+  const [month, setMonth] = useState(now.getMonth() + 1); // 1-12
+  const [entries, setEntries] = useState<MonthEntry[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [phase, setPhase] = useState<'idle' | 'analyzing' | 'done'>('idle');
+  const [gameProgress, setGameProgress] = useState({ current: 0, total: 0 });
+  const [moveProgress, setMoveProgress] = useState({ current: 0, total: 0 });
+  const [result, setResult] = useState<{ saved: number; failed: number } | null>(null);
+
+  const isCurrentMonth = year === now.getFullYear() && month === now.getMonth() + 1;
+  const isAnalyzing = phase === 'analyzing';
+
+  const loadMonth = useCallback(async (name: string, y: number, m: number) => {
+    const api = window.electronAPI;
+    if (!api) {
+      setErrorMsg('Chess.com-Import ist nur in der Desktop-App verfügbar.');
+      return;
+    }
+    setErrorMsg(null);
+    setIsLoading(true);
+    setEntries([]);
+    setResult(null);
+    setPhase('idle');
+    try {
+      const [games, fingerprints] = await Promise.all([
+        api.chesscom.fetchGames(name, y, m),
+        api.db.getFingerprints(),
+      ]);
+      const known = new Set(fingerprints);
+
+      const mapped: MonthEntry[] = [];
+      const seenInBatch = new Set<string>();
+      for (const game of games) {
+        let uciMoves: string[] = [];
+        try {
+          uciMoves = extractMovesFromPgn(game.pgn).map((mv) => mv.uci);
+        } catch {
+          uciMoves = [];
+        }
+        const fp = gameFingerprint(game.white, game.black, uciMoves);
+        const analyzable = uciMoves.length > 0;
+        const isNew = analyzable && !known.has(fp) && !seenInBatch.has(fp);
+        seenInBatch.add(fp);
+        mapped.push({ ...game, fp, isNew, selected: isNew, analyzable, moveCount: uciMoves.length });
+      }
+      setEntries(mapped);
+      if (mapped.length === 0) {
+        setErrorMsg(`Keine Partien von "${name}" im ${MONTH_NAMES[m - 1]} ${y} gefunden.`);
+      }
+    } catch (err: unknown) {
+      setErrorMsg((err as Error).message || 'Chess.com-Partien konnten nicht geladen werden.');
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  // Automatisch beim Öffnen den aktuellen Monat laden
+  useEffect(() => {
+    loadMonth(playerName, now.getFullYear(), now.getMonth() + 1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const newCount = useMemo(() => entries.filter((e) => e.isNew).length, [entries]);
+  const selectedCount = useMemo(() => entries.filter((e) => e.isNew && e.selected).length, [entries]);
+
+  const shiftMonth = (delta: number) => {
+    if (isAnalyzing || isLoading) return;
+    let y = year;
+    let m = month + delta;
+    if (m < 1) { m = 12; y--; }
+    if (m > 12) { m = 1; y++; }
+    if (y > now.getFullYear() || (y === now.getFullYear() && m > now.getMonth() + 1)) return;
+    setYear(y);
+    setMonth(m);
+    loadMonth(username, y, m);
+  };
+
+  const toggleEntry = (fp: string) => {
+    if (isAnalyzing) return;
+    setEntries((prev) => prev.map((e) => (e.fp === fp && e.isNew ? { ...e, selected: !e.selected } : e)));
+  };
+
+  const setAllSelected = (selected: boolean) => {
+    if (isAnalyzing) return;
+    setEntries((prev) => prev.map((e) => (e.isNew ? { ...e, selected } : e)));
+  };
+
+  const handleStart = async () => {
+    const api = window.electronAPI;
+    if (!api) return;
+    const selected = entries.filter((e) => e.isNew && e.selected);
+    if (selected.length === 0) return;
+
+    setPhase('analyzing');
+    setGameProgress({ current: 0, total: selected.length });
+    setMoveProgress({ current: 0, total: 0 });
+    setErrorMsg(null);
+
+    let saved = 0;
+    let failed = 0;
+    let last: GameAnalysis | null = null;
+
+    for (let gi = 0; gi < selected.length; gi++) {
+      setGameProgress({ current: gi + 1, total: selected.length });
+      try {
+        const analyzed = await analyzePgnGame(selected[gi].pgn, depth, (current, total) =>
+          setMoveProgress({ current, total })
+        );
+        last = await api.db.saveGame(analyzed);
+        saved++;
+      } catch (err: unknown) {
+        console.error('Chess.com-Import: Partie fehlgeschlagen', err);
+        failed++;
+      }
+    }
+
+    setResult({ saved, failed });
+    setPhase('done');
+    if (saved > 0) {
+      onGamesSaved(last);
+    }
+  };
+
+  const formatEndTime = (entry: MonthEntry) => {
+    if (entry.date) return entry.date;
+    if (entry.endTime) return new Date(entry.endTime * 1000).toISOString().split('T')[0];
+    return '—';
+  };
+
+  return (
+    <div className="modal-backdrop">
+      <div className="modal-content" style={{ maxWidth: '640px' }}>
+        {/* Header */}
+        <div className="modal-header">
+          <h2 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <CloudDownload size={20} color="#81b64c" />
+            <span>Neue chess.com-Partien laden</span>
+          </h2>
+          {!isAnalyzing && (
+            <button className="btn-icon" onClick={onClose}>
+              <X size={18} />
+            </button>
+          )}
+        </div>
+
+        {/* Username + Monat */}
+        <div style={{ display: 'flex', gap: '10px', alignItems: 'center', marginBottom: '14px', flexWrap: 'wrap' }}>
+          <input
+            type="text"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            disabled={isAnalyzing || isLoading}
+            placeholder="chess.com Benutzername"
+            style={{
+              flex: 1,
+              minWidth: '180px',
+              backgroundColor: '#161512',
+              border: '1px solid #2e2b24',
+              borderRadius: '8px',
+              padding: '9px 12px',
+              color: '#ffffff',
+              fontSize: '0.88rem',
+            }}
+          />
+          <button className="btn-icon" onClick={() => shiftMonth(-1)} disabled={isAnalyzing || isLoading} title="Vorheriger Monat">
+            <ChevronLeft size={18} />
+          </button>
+          <span style={{ minWidth: '130px', textAlign: 'center', color: '#ffffff', fontWeight: 600, fontSize: '0.9rem' }}>
+            {MONTH_NAMES[month - 1]} {year}
+          </span>
+          <button className="btn-icon" onClick={() => shiftMonth(1)} disabled={isAnalyzing || isLoading || isCurrentMonth} title="Nächster Monat">
+            <ChevronRight size={18} />
+          </button>
+          <button
+            className="btn-secondary"
+            onClick={() => loadMonth(username, year, month)}
+            disabled={isAnalyzing || isLoading || !username.trim()}
+            style={{ fontSize: '0.8rem', padding: '7px 12px' }}
+          >
+            {isLoading ? <Loader2 size={14} className="spin" /> : <RefreshCcw size={14} />}
+            <span>Neu laden</span>
+          </button>
+        </div>
+
+        {errorMsg && (
+          <div style={{ background: '#ca343122', border: '1px solid #ca3431', color: '#ff7b78', padding: '10px 14px', borderRadius: '8px', marginBottom: '14px', fontSize: '0.85rem' }}>
+            {errorMsg}
+          </div>
+        )}
+
+        {/* Partien-Liste */}
+        {entries.length > 0 && (
+          <>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', fontSize: '0.85rem', color: '#a8a6a0' }}>
+              <span>
+                <strong style={{ color: '#ffffff' }}>{entries.length}</strong> Partien gefunden ·{' '}
+                <strong style={{ color: '#81b64c' }}>{newCount} neu</strong> · {entries.length - newCount} bereits im Archiv
+              </span>
+              {newCount > 0 && !isAnalyzing && (
+                <span style={{ display: 'flex', gap: '8px' }}>
+                  <button className="btn-secondary" onClick={() => setAllSelected(true)} style={{ fontSize: '0.72rem', padding: '3px 8px' }}>Alle auswählen</button>
+                  <button className="btn-secondary" onClick={() => setAllSelected(false)} style={{ fontSize: '0.72rem', padding: '3px 8px' }}>Keine</button>
+                </span>
+              )}
+            </div>
+
+            <div style={{ maxHeight: '280px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '14px', paddingRight: '4px' }}>
+              {entries.map((entry, idx) => (
+                <div
+                  key={`${entry.fp}-${idx}`}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '10px',
+                    padding: '8px 12px',
+                    borderRadius: '8px',
+                    background: entry.isNew ? '#22241c' : '#1c1b18',
+                    border: `1px solid ${entry.isNew ? '#4a7a2e' : '#24231e'}`,
+                    opacity: entry.isNew ? 1 : 0.55,
+                  }}
+                >
+                  {entry.isNew ? (
+                    <input
+                      type="checkbox"
+                      checked={entry.selected}
+                      onChange={() => toggleEntry(entry.fp)}
+                      disabled={isAnalyzing}
+                      style={{ accentColor: '#81b64c', width: '16px', height: '16px', cursor: 'pointer' }}
+                    />
+                  ) : (
+                    <CheckCircle2 size={16} color="#7d7b74" />
+                  )}
+                  <span style={{ fontSize: '0.78rem', color: '#a8a6a0', minWidth: '78px' }}>{formatEndTime(entry)}</span>
+                  <span style={{ flex: 1, fontSize: '0.85rem', color: '#ffffff', fontWeight: 600 }}>
+                    {entry.white} <span style={{ color: '#7d7b74', fontWeight: 400 }}>vs</span> {entry.black}
+                  </span>
+                  {entry.timeClass && (
+                    <span style={{ fontSize: '0.7rem', color: '#a8a6a0', background: '#24231e', padding: '2px 7px', borderRadius: '5px' }}>
+                      {entry.timeClass}
+                    </span>
+                  )}
+                  <span style={{ fontSize: '0.78rem', fontWeight: 700, color: entry.result === '1/2-1/2' ? '#d5a450' : '#cbc9c4', minWidth: '56px', textAlign: 'right' }}>
+                    {entry.result}
+                  </span>
+                  <span style={{ fontSize: '0.7rem', fontWeight: 800, padding: '2px 8px', borderRadius: '5px', background: entry.isNew ? 'rgba(129, 182, 76, 0.18)' : 'rgba(110, 109, 107, 0.15)', color: entry.isNew ? '#96c860' : '#7d7b74' }}>
+                    {entry.isNew ? 'Neu' : 'Archiv'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+
+        {/* Fortschritt */}
+        {isAnalyzing && (
+          <div style={{ marginBottom: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', color: '#81b64c', fontWeight: 600 }}>
+              <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <Loader2 size={14} className="spin" />
+                Partie {gameProgress.current} von {gameProgress.total}
+              </span>
+              <span>Zug {moveProgress.current} von {moveProgress.total}</span>
+            </div>
+            <div style={{ width: '100%', height: '8px', background: '#24231e', borderRadius: '4px', overflow: 'hidden' }}>
+              <div style={{ height: '100%', background: '#81b64c', width: `${((gameProgress.current - 1) / (gameProgress.total || 1)) * 100 + (moveProgress.current / (moveProgress.total || 1)) * (100 / (gameProgress.total || 1))}%`, transition: 'width 0.15s ease' }} />
+            </div>
+          </div>
+        )}
+
+        {/* Abschluss-Summary */}
+        {phase === 'done' && result && (
+          <div style={{ background: '#2d4a1e', border: '1px solid #4a7a2e', color: '#b5d48a', padding: '10px 14px', borderRadius: '8px', marginBottom: '14px', fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <CheckCircle2 size={16} />
+            {result.saved} Partie{result.saved === 1 ? '' : 'n'} analysiert und gespeichert.
+            {result.failed > 0 && <span style={{ color: '#ff9c8a' }}>&nbsp;{result.failed} fehlgeschlagen.</span>}
+          </div>
+        )}
+
+        {/* Actions */}
+        <div style={{ display: 'flex', gap: '10px' }}>
+          {phase === 'done' ? (
+            <button className="btn-primary" onClick={onClose} style={{ flex: 1, padding: '12px' }}>
+              <CheckCircle2 size={18} />
+              <span>Schließen</span>
+            </button>
+          ) : (
+            <button
+              className="btn-primary"
+              disabled={isAnalyzing || isLoading || selectedCount === 0}
+              onClick={handleStart}
+              style={{ flex: 1, padding: '12px' }}
+            >
+              {isAnalyzing ? (
+                <>
+                  <Loader2 size={18} />
+                  <span>Analysiere ({gameProgress.current}/{gameProgress.total})...</span>
+                </>
+              ) : (
+                <>
+                  <CloudDownload size={18} />
+                  <span>{selectedCount} neue Partien analysieren &amp; speichern (Tiefe {depth})</span>
+                </>
+              )}
+            </button>
+          )}
+        </div>
+
+        {selectedCount > 0 && phase === 'idle' && (
+          <div style={{ marginTop: '10px', fontSize: '0.75rem', color: '#7d7b74', display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <XCircle size={12} />
+            Bereits archivierte Partien werden automatisch übersprungen. Die Analyse kann je nach Partienanzahl einige Minuten dauern.
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

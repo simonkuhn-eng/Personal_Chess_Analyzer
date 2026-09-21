@@ -1,0 +1,251 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Chess, Square } from 'chess.js';
+import { AlertCircle, CheckCircle2, Eye, Lightbulb, RotateCcw, Shuffle, Target } from 'lucide-react';
+import { Chessboard } from './Chessboard';
+import { GameAnalysis, MoveAnalysis } from '../types/chess';
+import { formatEval } from '../utils/analysis';
+import { sounds } from '../utils/sound';
+
+interface TrainingDeckViewProps {
+  games: GameAnalysis[];
+  targetPlayer: string;
+}
+
+interface TrainingCard {
+  key: string;
+  game: GameAnalysis;
+  move: MoveAnalysis;
+}
+
+const SOLVED_STORAGE_KEY = 'personal-chess-analyzer-solved-training-cards';
+const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+
+function shuffle<T>(items: T[]): T[] {
+  return [...items].sort(() => Math.random() - 0.5);
+}
+
+function getPlayedSan(move: MoveAnalysis): string {
+  try {
+    const chess = new Chess(move.fenBefore);
+    return chess.move({
+      from: move.uci.substring(0, 2) as Square,
+      to: move.uci.substring(2, 4) as Square,
+      promotion: move.uci[4],
+    }).san;
+  } catch {
+    return move.san;
+  }
+}
+
+export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targetPlayer }) => {
+  const cards = useMemo(() => {
+    const target = targetPlayer.trim().toLowerCase();
+    return games.flatMap((game): TrainingCard[] => {
+      const isWhite = game.white.trim().toLowerCase() === target;
+      const isBlack = game.black.trim().toLowerCase() === target;
+      const playerColor = isWhite && !isBlack ? 'w' : isBlack && !isWhite ? 'b' : null;
+      if (!playerColor) return [];
+
+      return game.moves
+        .filter((move) => move.color === playerColor)
+        .filter((move) => move.quality === 'blunder' || move.quality === 'mistake' || move.quality === 'miss' || (move.quality === 'inaccuracy' && move.winChanceDrop >= 5))
+        // Karten ohne gültige Engine-Empfehlung sind nicht lösbar — rausfiltern.
+        .filter((move) => (move.evalBefore.bestMoveUci || '').length >= 4)
+        .map((move) => ({ key: `${game.id}:${move.ply}`, game, move }));
+    });
+  }, [games, targetPlayer]);
+
+  const [solvedKeys, setSolvedKeys] = useState<Set<string>>(() => {
+    try {
+      const stored = JSON.parse(localStorage.getItem(SOLVED_STORAGE_KEY) || '[]');
+      return new Set(Array.isArray(stored) ? stored : []);
+    } catch {
+      return new Set();
+    }
+  });
+  const [queue, setQueue] = useState<string[]>([]);
+  const [currentKey, setCurrentKey] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<'correct' | 'wrong' | null>(null);
+  const [revealed, setRevealed] = useState(false);
+  const [hintVisible, setHintVisible] = useState(false);
+  const [lastAttempt, setLastAttempt] = useState<{ from: string; to: string } | null>(null);
+  const [boardFen, setBoardFen] = useState(START_FEN);
+  const [contextMove, setContextMove] = useState<{ from: string; to: string } | null>(null);
+
+  const availableCards = useMemo(() => cards.filter((card) => !solvedKeys.has(card.key)), [cards, solvedKeys]);
+  const currentCard = cards.find((card) => card.key === currentKey) || null;
+
+  useEffect(() => {
+    if (!currentCard) return;
+    const moveIndex = currentCard.game.moves.findIndex((gameMove) => gameMove.ply === currentCard.move.ply);
+    const previousMove = moveIndex > 0 ? currentCard.game.moves[moveIndex - 1] : undefined;
+    let timer: number | undefined;
+
+    setLastAttempt(null);
+    setContextMove(null);
+    setBoardFen(previousMove?.fenBefore || currentCard.move.fenBefore);
+
+    if (previousMove) {
+      timer = window.setTimeout(() => {
+        setBoardFen(currentCard.move.fenBefore);
+        setContextMove({ from: previousMove.from, to: previousMove.to });
+      }, 1000);
+    }
+
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [currentKey, currentCard?.key]);
+
+  useEffect(() => {
+    const availableKeys = availableCards.map((card) => card.key);
+    setQueue((oldQueue) => {
+      const validQueue = oldQueue.filter((key) => availableKeys.includes(key) && key !== currentKey);
+      const missing = availableKeys.filter((key) => key !== currentKey && !validQueue.includes(key));
+      return [...validQueue, ...shuffle(missing)];
+    });
+    if (!currentKey || solvedKeys.has(currentKey) || !availableKeys.includes(currentKey)) {
+      setCurrentKey(null);
+    }
+  }, [availableCards, currentKey, solvedKeys]);
+
+  useEffect(() => {
+    if (!currentKey && queue.length > 0) {
+      setCurrentKey(queue[0]);
+      setQueue((oldQueue) => oldQueue.slice(1));
+      setFeedback(null);
+      setRevealed(false);
+      setHintVisible(false);
+      setLastAttempt(null);
+    }
+  }, [currentKey, queue]);
+
+  const persistSolved = (nextSolved: Set<string>) => {
+    setSolvedKeys(nextSolved);
+    localStorage.setItem(SOLVED_STORAGE_KEY, JSON.stringify([...nextSolved]));
+  };
+
+  const advance = (requeueCurrent: boolean) => {
+    if (!currentCard) return;
+    const nextQueue = requeueCurrent ? shuffle([...queue, currentCard.key]) : queue;
+    setQueue(nextQueue);
+    setCurrentKey(null);
+    setFeedback(null);
+    setRevealed(false);
+    setHintVisible(false);
+    setLastAttempt(null);
+  };
+
+  const handleMove = (move: { from: string; to: string; promotion?: string }) => {
+    if (!currentCard || feedback === 'correct') return;
+    const playedUci = move.from + move.to + (move.promotion || '');
+    const bestUci = currentCard.move.evalBefore.bestMoveUci;
+    const correct = playedUci === bestUci || (move.from === bestUci.substring(0, 2) && move.to === bestUci.substring(2, 4));
+    setLastAttempt({ from: move.from, to: move.to });
+    if (correct) {
+      const nextSolved = new Set(solvedKeys);
+      nextSolved.add(currentCard.key);
+      persistSolved(nextSolved);
+      setFeedback('correct');
+      sounds.playSuccess();
+    } else {
+      setFeedback('wrong');
+      setRevealed(true); // Automatically show solution on wrong move
+      sounds.playBlunder();
+    }
+  };
+
+  const resetSolved = () => {
+    persistSolved(new Set());
+    setQueue(shuffle(cards.map((card) => card.key)));
+    setCurrentKey(null);
+  };
+
+  if (cards.length === 0) {
+    return (
+      <div className="training-deck-empty">
+        <Target size={56} color="#81b64c" />
+        <h2>Noch keine Trainingskarten</h2>
+        <p>Importiere und analysiere eigene Partien mit Fehlern oder Patzern, damit hier dein persönliches Fehlerdeck entsteht.</p>
+      </div>
+    );
+  }
+
+  if (!currentCard) {
+    return (
+      <div className="training-deck-empty">
+        <CheckCircle2 size={56} color="#81b64c" />
+        <h2>Alle Karten gelöst</h2>
+        <p>{cards.length} schwere Situationen wurden bearbeitet. Gelöste Karten erscheinen nicht erneut.</p>
+        <button className="btn-secondary" onClick={resetSolved}>
+          <RotateCcw size={16} />
+          Gelöste Karten zurücksetzen
+        </button>
+      </div>
+    );
+  }
+
+  const move = currentCard.move;
+  const bestMoveFrom = move.evalBefore.bestMoveUci.substring(0, 2);
+  const bestArrow = revealed || feedback === 'correct' ? { from: bestMoveFrom, to: move.evalBefore.bestMoveUci.substring(2, 4) } : null;
+  const playedArrow = revealed ? { from: move.from, to: move.to } : null;
+  const moveNumber = Math.floor((move.ply - 1) / 2) + 1;
+
+  return (
+    <div className="training-deck-view">
+      <div className="training-deck-header">
+        <div>
+          <h2><Shuffle size={21} /> Fehlerkarten</h2>
+          <p>Partieübergreifendes Training deiner eigenen schwierigen Züge</p>
+        </div>
+        <div className="training-deck-count">{solvedKeys.size} / {cards.length} gelöst</div>
+      </div>
+
+      <div className="training-deck-layout">
+        <div className="training-deck-board-column">
+          <div className="training-deck-playerbar">
+            <strong>{currentCard.game.openingName || currentCard.game.eco || 'Unbekannte Eröffnung'}</strong>
+            <span>{currentCard.game.white} vs. {currentCard.game.black}</span>
+          </div>
+          <Chessboard
+            fen={boardFen}
+            isFlipped={move.color === 'b'}
+            onMove={handleMove}
+            interactive={feedback !== 'correct'}
+            hintSquare={hintVisible ? bestMoveFrom : null}
+            bestMoveArrow={bestArrow}
+            mistakeMoveArrow={playedArrow}
+            lastMove={lastAttempt || contextMove}
+          />
+        </div>
+
+        <aside className="training-deck-panel">
+          <div className="training-deck-meta">
+            <span>Zug {moveNumber} • {move.color === 'w' ? 'Weiß' : 'Schwarz'}</span>
+            <strong>{getPlayedSan(move)} · {move.quality === 'blunder' ? 'Patzer' : move.quality === 'mistake' ? 'Fehler' : 'Ungenauigkeit'}</strong>
+          </div>
+          <div className="training-deck-stats">
+            <div><span>Vorher</span><strong>{formatEval(move.evalBefore.scoreCp, move.evalBefore.mate)}</strong></div>
+            <div><span>Nachher</span><strong>{formatEval(move.evalAfter.scoreCp, move.evalAfter.mate)}</strong></div>
+            <div><span>Verlust</span><strong>{move.winChanceDrop.toFixed(1)}%</strong></div>
+          </div>
+
+          {feedback === 'correct' && <div className="training-feedback success"><CheckCircle2 size={20} /> Richtig. Diese Karte wurde als gelöst markiert.</div>}
+          {feedback === 'wrong' && <div className="training-feedback failure"><AlertCircle size={20} /> Noch nicht. Die Karte bleibt im Stapel und kommt später wieder.</div>}
+
+          <div className="training-deck-actions">
+            <button className="btn-secondary" onClick={() => setHintVisible(true)} disabled={hintVisible || feedback !== null}>
+              <Lightbulb size={16} /> Beste Figur markieren
+            </button>
+            <button className="btn-secondary" onClick={() => setRevealed((visible) => !visible)} disabled={feedback !== null}>
+              <Eye size={16} /> {revealed ? 'Lösung ausblenden' : 'Lösung zeigen'}
+            </button>
+            {feedback === 'wrong' && <button className="btn-secondary" onClick={() => advance(true)}>Später erneut</button>}
+            {feedback === 'wrong' && <button className="btn-primary" onClick={() => advance(true)}>Nächste Karte</button>}
+            {feedback === 'correct' && <button className="btn-primary" onClick={() => advance(false)}>Nächste Karte</button>}
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+};

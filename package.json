@@ -1,0 +1,38 @@
+{
+  "name": "personal-chess-analyzer",
+  "version": "1.0.0",
+  "description": "Personal Chess Analysis Desktop App with Chess.com styling and Stockfish",
+  "main": "dist-electron/electron/main.js",
+  "scripts": {
+    "dev:vite": "vite",
+    "dev:electron": "wait-on tcp:5173 && tsc -p tsconfig.electron.json && electron .",
+    "dev": "concurrently -k -n \"VITE,ELECTRON\" -c \"blue,green\" \"vite\" \"cross-env NODE_ENV=development wait-on tcp:5173 && tsc -p tsconfig.electron.json --watch\" \"cross-env NODE_ENV=development wait-on tcp:5173 && wait-on file:dist-electron/electron/main.js && electron .\"",
+    "build:vite": "vite build",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "build": "npm run build:vite && npm run build:electron",
+    "start": "electron ."
+  },
+  "keywords": ["chess", "stockfish", "chess.com", "analysis"],
+  "author": "simonkuhn-eng",
+  "license": "MIT",
+  "dependencies": {
+    "canvas-confetti": "^1.9.4",
+    "chess.js": "^1.0.0-beta.9",
+    "lucide-react": "^1.16.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/canvas-confetti": "^1.9.0",
+    "@types/node": "^22.10.1",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.0",
+    "cross-env": "^7.0.3",
+    "electron": "^34.0.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3",
+    "wait-on": "^8.0.1"
+  }
+}

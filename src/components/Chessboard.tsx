@@ -1,0 +1,354 @@
+import React, { useState, useMemo } from 'react';
+import { Chess, Square, Move } from 'chess.js';
+import { sounds } from '../utils/sound';
+import { MoveQuality } from '../types/chess';
+
+import wpImg from '../assets/pieces/wp.png';
+import wnImg from '../assets/pieces/wn.png';
+import wbImg from '../assets/pieces/wb.png';
+import wrImg from '../assets/pieces/wr.png';
+import wqImg from '../assets/pieces/wq.png';
+import wkImg from '../assets/pieces/wk.png';
+import bpImg from '../assets/pieces/bp.png';
+import bnImg from '../assets/pieces/bn.png';
+import bbImg from '../assets/pieces/bb.png';
+import brImg from '../assets/pieces/br.png';
+import bqImg from '../assets/pieces/bq.png';
+import bkImg from '../assets/pieces/bk.png';
+
+const PIECE_IMAGES: Record<string, string> = {
+  wP: wpImg, wN: wnImg, wB: wbImg, wR: wrImg, wQ: wqImg, wK: wkImg,
+  bP: bpImg, bN: bnImg, bB: bbImg, bR: brImg, bQ: bqImg, bK: bkImg,
+};
+
+interface ChessboardProps {
+  fen: string;
+  isFlipped?: boolean;
+  lastMove?: { from: string; to: string; quality?: MoveQuality } | null;
+  bestMoveArrow?: { from: string; to: string } | null;
+  mistakeMoveArrow?: { from: string; to: string } | null;
+  hintSquare?: string | null;
+  /** Zweites Hinweisfeld (Ziel) für "Korrekten Zug zeigen" */
+  hintTargetSquare?: string | null;
+  onMove?: (move: { from: string; to: string; promotion?: string }) => void;
+  interactive?: boolean;
+  /** Size in pixels (optional, defaults to responsive CSS) */
+  size?: number;
+}
+
+const QUALITY_ICONS: Record<MoveQuality, { icon: string; color: string }> = {
+  brilliant:  { icon: '!!', color: 'var(--color-brilliant)' },
+  great:      { icon: '!',  color: 'var(--color-great)' },
+  best:       { icon: '★',  color: 'var(--color-best)' },
+  excellent:  { icon: '✓',  color: 'var(--color-excellent)' },
+  good:       { icon: '✓',  color: 'var(--color-good)' },
+  book:       { icon: '📖', color: 'var(--color-book)' },
+  inaccuracy: { icon: '?!', color: 'var(--color-inaccuracy)' },
+  mistake:    { icon: '?',  color: 'var(--color-mistake)' },
+  blunder:    { icon: '??', color: 'var(--color-blunder)' },
+  miss:       { icon: '✕',  color: 'var(--color-miss)' },
+};
+
+export const Chessboard: React.FC<ChessboardProps> = ({
+  fen,
+  isFlipped = false,
+  lastMove,
+  bestMoveArrow,
+  mistakeMoveArrow,
+  hintSquare,
+  hintTargetSquare,
+  onMove,
+  interactive = true,
+  size,
+}) => {
+  const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
+  const [draggedSquare, setDraggedSquare] = useState<Square | null>(null);
+
+  const chess = useMemo(() => {
+    try { return new Chess(fen); } catch { return new Chess(); }
+  }, [fen]);
+
+  const legalMovesForSelected = useMemo(() => {
+    if (!selectedSquare || !interactive) return [];
+    try { return chess.moves({ square: selectedSquare, verbose: true }); } catch { return []; }
+  }, [chess, selectedSquare, interactive]);
+
+  const legalSquaresMap = useMemo(() => {
+    const map = new Map<string, Move>();
+    for (const m of legalMovesForSelected) map.set(m.to, m);
+    return map;
+  }, [legalMovesForSelected]);
+
+  const inCheckSquare = useMemo(() => {
+    if (!chess.inCheck()) return null;
+    const board = chess.board();
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 8; c++) {
+        const p = board[r][c];
+        if (p && p.type === 'k' && p.color === chess.turn()) return p.square;
+      }
+    }
+    return null;
+  }, [chess]);
+
+  const commitMove = (move: Move) => {
+    if (!onMove) return;
+
+    const isCapture = !!move.captured;
+    const testChess = new Chess(fen);
+    testChess.move({ from: move.from, to: move.to, promotion: 'q' });
+    if (testChess.inCheck()) sounds.playCheck();
+    else if (isCapture) sounds.playCapture();
+    else sounds.playMove();
+
+    onMove({
+      from: move.from,
+      to: move.to,
+      promotion: move.promotion || (move.piece === 'p' && (move.to[1] === '8' || move.to[1] === '1') ? 'q' : undefined),
+    });
+    setSelectedSquare(null);
+    setDraggedSquare(null);
+  };
+
+  const handleSquareClick = (square: Square) => {
+    if (!interactive || !onMove) return;
+
+    sounds.unlock();
+
+    if (selectedSquare) {
+      const move = legalSquaresMap.get(square);
+      if (move) {
+        commitMove(move);
+        return;
+      }
+    }
+
+    const piece = chess.get(square);
+    if (piece && piece.color === chess.turn()) {
+      setSelectedSquare(square);
+    } else {
+      setSelectedSquare(null);
+    }
+  };
+
+  const handlePieceDragStart = (event: React.DragEvent<HTMLImageElement>, square: Square) => {
+    if (!interactive || !onMove) {
+      event.preventDefault();
+      return;
+    }
+
+    const piece = chess.get(square);
+    if (!piece || piece.color !== chess.turn()) {
+      event.preventDefault();
+      return;
+    }
+
+    sounds.unlock();
+    setDraggedSquare(square);
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', square);
+  };
+
+  const handleSquareDrop = (event: React.DragEvent<HTMLDivElement>, square: Square) => {
+    if (!interactive || !onMove) return;
+    event.preventDefault();
+    const from = draggedSquare || event.dataTransfer.getData('text/plain');
+    if (!from) return;
+
+    const move = chess.moves({ square: from as Square, verbose: true }).find((candidate) => candidate.to === square);
+    if (move) commitMove(move);
+    else setDraggedSquare(null);
+  };
+
+  // Square to SVG percentage coordinate (for arrows)
+  const getSquareCenter = (sq: string) => {
+    const file = sq.charCodeAt(0) - 'a'.charCodeAt(0);
+    const rank = parseInt(sq[1], 10) - 1;
+    const col = isFlipped ? 7 - file : file;
+    const row = isFlipped ? rank : 7 - rank;
+    return { x: col * 12.5 + 6.25, y: row * 12.5 + 6.25 };
+  };
+
+  const getArrowPoints = (from: string, to: string) => {
+    const start = getSquareCenter(from);
+    const end = getSquareCenter(to);
+    const fileDistance = Math.abs(from.charCodeAt(0) - to.charCodeAt(0));
+    const rankDistance = Math.abs(parseInt(from[1], 10) - parseInt(to[1], 10));
+
+    if (fileDistance === 1 && rankDistance === 2) {
+      return `${start.x},${start.y} ${start.x},${end.y} ${end.x},${end.y}`;
+    }
+    if (fileDistance === 2 && rankDistance === 1) {
+      return `${start.x},${start.y} ${end.x},${start.y} ${end.x},${end.y}`;
+    }
+    return `${start.x},${start.y} ${end.x},${end.y}`;
+  };
+
+  const getArrowGeometry = (from: string, to: string) => {
+    const points = getArrowPoints(from, to).split(' ').map((point) => {
+      const [x, y] = point.split(',').map(Number);
+      return { x, y };
+    });
+    const tip = points[points.length - 1];
+    const previous = points[points.length - 2];
+    const dx = tip.x - previous.x;
+    const dy = tip.y - previous.y;
+    const length = Math.sqrt(dx * dx + dy * dy) || 1;
+    const unitX = dx / length;
+    const unitY = dy / length;
+    const headLength = 4.8;
+    const headWidth = 2.9;
+    const base = {
+      x: tip.x - unitX * headLength,
+      y: tip.y - unitY * headLength,
+    };
+    const perpendicularX = -unitY * headWidth;
+    const perpendicularY = unitX * headWidth;
+    const shaftEnd = {
+      x: tip.x - unitX * (headLength * 0.72),
+      y: tip.y - unitY * (headLength * 0.72),
+    };
+
+    return {
+      shaftPoints: [...points.slice(0, -1), shaftEnd].map((point) => `${point.x},${point.y}`).join(' '),
+      headPoints: [
+        `${tip.x},${tip.y}`,
+        `${base.x + perpendicularX},${base.y + perpendicularY}`,
+        `${base.x - perpendicularX},${base.y - perpendicularY}`,
+      ].join(' '),
+    };
+  };
+
+  const ranks = isFlipped ? [1, 2, 3, 4, 5, 6, 7, 8] : [8, 7, 6, 5, 4, 3, 2, 1];
+  const files = isFlipped
+    ? ['h', 'g', 'f', 'e', 'd', 'c', 'b', 'a']
+    : ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+
+  const boardStyle: React.CSSProperties = size
+    ? { width: size, height: size }
+    : {};
+
+  return (
+    <div className="board-container" style={boardStyle}>
+      {ranks.map((rank, rIdx) =>
+        files.map((file, fIdx) => {
+          const square = `${file}${rank}` as Square;
+          const isLight = (fIdx + rIdx) % 2 === 0;
+          const piece = chess.get(square);
+          const isHighlighted = lastMove && (lastMove.from === square || lastMove.to === square);
+          const isHinted = hintSquare === square || hintTargetSquare === square;
+          const isSelected = selectedSquare === square;
+          const isInCheck = inCheckSquare === square;
+          const isLegalTarget = legalSquaresMap.has(square);
+          const isLegalCapture = isLegalTarget && !!legalSquaresMap.get(square)?.captured;
+
+          const pieceKey = piece ? `${piece.color}${piece.type.toUpperCase()}` : null;
+          const pieceImg = pieceKey ? PIECE_IMAGES[pieceKey] : null;
+          const isArrivingPiece = Boolean(pieceImg && lastMove && lastMove.to === square);
+          const sourceFile = lastMove ? lastMove.from.charCodeAt(0) - 'a'.charCodeAt(0) : 0;
+          const sourceRank = lastMove ? parseInt(lastMove.from[1], 10) - 1 : 0;
+          const destinationFile = square.charCodeAt(0) - 'a'.charCodeAt(0);
+          const destinationRank = rank - 1;
+          const sourceColumn = isFlipped ? 7 - sourceFile : sourceFile;
+          const sourceRow = isFlipped ? sourceRank : 7 - sourceRank;
+          const destinationColumn = isFlipped ? 7 - destinationFile : destinationFile;
+          const destinationRow = isFlipped ? destinationRank : 7 - destinationRank;
+          const animationStyle = isArrivingPiece
+            ? ({
+                '--piece-dx': sourceColumn - destinationColumn,
+                '--piece-dy': sourceRow - destinationRow,
+              } as React.CSSProperties)
+            : undefined;
+
+          const isLastDst = lastMove && lastMove.to === square;
+          const qualityInfo = isLastDst && lastMove.quality ? QUALITY_ICONS[lastMove.quality] : null;
+
+          return (
+            <div
+              key={square}
+              className={`board-square ${isLight ? 'light' : 'dark'}${isHighlighted ? ' highlighted' : ''}${isSelected ? ' selected' : ''}${isInCheck ? ' in-check' : ''}${isHinted ? ' hinted' : ''}`}
+              onClick={() => handleSquareClick(square)}
+              onDragOver={(event) => {
+                if (interactive) event.preventDefault();
+              }}
+              onDrop={(event) => handleSquareDrop(event, square)}
+            >
+              {fIdx === 0 && <span className="square-coord rank">{rank}</span>}
+              {rIdx === 7 && <span className="square-coord file">{file}</span>}
+
+              {pieceImg && (
+                <img
+                  src={pieceImg}
+                  alt={pieceKey || ''}
+                  className={`piece-svg${isArrivingPiece ? ' piece-arriving' : ''}`}
+                  draggable={interactive}
+                  onDragStart={(event) => handlePieceDragStart(event, square)}
+                  onDragEnd={() => setDraggedSquare(null)}
+                  style={animationStyle}
+                />
+              )}
+
+              {isLegalTarget && !isLegalCapture && <div className="legal-move-dot" />}
+              {isLegalCapture && <div className="legal-capture-ring" />}
+
+              {qualityInfo && (
+                <div
+                  className="square-quality-badge"
+                  style={{ backgroundColor: qualityInfo.color }}
+                  title={lastMove?.quality}
+                >
+                  {qualityInfo.icon}
+                </div>
+              )}
+            </div>
+          );
+        })
+      )}
+
+      {/* SVG arrows layer */}
+      <svg className="arrows-overlay" viewBox="0 0 100 100">
+        {bestMoveArrow?.from && bestMoveArrow?.to && (
+          <g>
+            <polyline
+              points={getArrowGeometry(bestMoveArrow.from, bestMoveArrow.to).shaftPoints}
+              fill="none"
+              stroke="#7ac943" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" strokeOpacity="0.76"
+            />
+            <polygon
+              points={getArrowGeometry(bestMoveArrow.from, bestMoveArrow.to).headPoints}
+              fill="#7ac943" fillOpacity="0.86"
+            />
+          </g>
+        )}
+
+        {lastMove && (lastMove.quality === 'blunder' || lastMove.quality === 'mistake') && lastMove.from && lastMove.to && (
+          <g>
+            <polyline
+              points={getArrowGeometry(lastMove.from, lastMove.to).shaftPoints}
+              fill="none"
+              stroke="#f0a000" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" strokeOpacity="0.78"
+            />
+            <polygon
+              points={getArrowGeometry(lastMove.from, lastMove.to).headPoints}
+              fill="#f0a000" fillOpacity="0.86"
+            />
+          </g>
+        )}
+
+        {mistakeMoveArrow?.from && mistakeMoveArrow?.to && (
+          <g>
+            <polyline
+              points={getArrowGeometry(mistakeMoveArrow.from, mistakeMoveArrow.to).shaftPoints}
+              fill="none"
+              stroke="#d6423d" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" strokeOpacity="0.82"
+            />
+            <polygon
+              points={getArrowGeometry(mistakeMoveArrow.from, mistakeMoveArrow.to).headPoints}
+              fill="#d6423d" fillOpacity="0.9"
+            />
+          </g>
+        )}
+      </svg>
+    </div>
+  );
+};
