@@ -185,9 +185,30 @@ export const OpeningTrainerView: React.FC = () => {
       let opponentMove: { from: string; to: string } | null = null;
       let injected: Deviation | null = null;
 
+      // Prüft, ob ein skriptierter Zug in der AKTUELLEN Stellung legal ist.
+      const isLegalHere = (uci: string): boolean => {
+        try {
+          const probe = new Chess(chess.fen());
+          return applyUci(probe, uci) !== null;
+        } catch {
+          return false;
+        }
+      };
+
       while (rest.length > 0 && chess.turn() !== line.color) {
         const ply = chess.history().length;
-        const candidates = deviationsAt(ply);
+        // Injection NUR in der unverfälschten Hauptlinie (depth-1-Design):
+        // Jede Abweichung ist gegen die Hauptlinien-Stellung bei atPly definiert.
+        // Nach einer früheren Abweichung wäre ein späterer Zweig ein illegaler/
+        // unsinniger Transplantat (z. B. Sc3, obwohl der Springer schon dort steht).
+        // Deshalb: Die gespielte Historie muss exakt dem Hauptlinien-Präfix entsprechen.
+        const playedUci = chess
+          .history({ verbose: true })
+          .map((m) => `${m.from}${m.to}${m.promotion ?? ''}`);
+        const onMainLine =
+          ply <= line.mainMoves.length &&
+          line.mainMoves.slice(0, ply).every((u, i) => playedUci[i] === u);
+        const candidates = onMainLine ? deviationsAt(ply).filter((d) => isLegalHere(d.uci)) : [];
         const allMastered = candidates.every((d) => (mastery[masteryKey(line, d)] || 0) >= MASTERY_TARGET);
         const shouldInject = candidates.length > 0 && (!allMastered || Math.random() < 0.3);
 
@@ -203,7 +224,12 @@ export const OpeningTrainerView: React.FC = () => {
         }
 
         const move = applyUci(chess, uci);
-        if (!move) break;
+        if (!move) {
+          // Sicherheitsnetz: skriptierter Zug trotzdem illegal -> Runde sauber
+          // beenden statt das Brett einzufrieren.
+          console.warn(`[Trainer] Skriptierter Zug nicht möglich: ${uci} (ply ${ply})`);
+          return { rest: [], opponentMove, injected, complete: true };
+        }
         opponentMove = { from: move.from, to: move.to };
       }
 
@@ -283,7 +309,7 @@ export const OpeningTrainerView: React.FC = () => {
     return 'Remis.';
   }, []);
 
-  /** Ein Freispiel-Zug der Engine (Stockfish). */
+  /** Ein Freispiel-Zug der Engine (Stockfish) — ein einzelner Versuch. */
   const engineMove = useCallback(async () => {
     const api = window.electronAPI;
     const chess = chessRef.current;
@@ -312,13 +338,54 @@ export const OpeningTrainerView: React.FC = () => {
     }
   }, [line.color, checkGameOver]);
 
+  /**
+   * Engine-Zug mit Wiederherstellung: Liefert die Engine keinen Zug (Crash,
+   * Timeout, leerer Bestmove), wird max. 2× erneut versucht, danach wird die
+   * Partie sauber beendet statt das Brett einzufrieren.
+   */
+  const engineRetryRef = useRef(0);
+
+  const runEngineTurn = useCallback(async () => {
+    const gen = boardGenRef.current;
+    await engineMove();
+    if (gen !== boardGenRef.current) return; // Partie wurde inzwischen neu gestartet
+    const chess = chessRef.current;
+    if (chess.isGameOver() || chess.turn() === line.color) {
+      engineRetryRef.current = 0; // Zug kam an oder Partie vorbei
+      return;
+    }
+    if (engineRetryRef.current < 2) {
+      engineRetryRef.current += 1;
+      scheduleDelay(() => void runEngineTurn(), 800);
+      return;
+    }
+    engineRetryRef.current = 0;
+    setGameOverText('Die Engine antwortet nicht mehr — Freies Spiel beendet.');
+    setEngineThinking(false);
+  }, [engineMove, line.color, scheduleDelay]);
+
+  /**
+   * Abschluss-Antwort: Endet das Skript mit einem USER-Zug (Hauptlinie oder
+   * Continuation), schuldet der Gegner noch eine natürliche Antwort — diese
+   * übernimmt Stockfish, DANACH kommt "Zweig abgeschlossen".
+   */
+  const playEngineFinale = useCallback(async () => {
+    const gen = boardGenRef.current;
+    await runEngineTurn();
+    if (gen !== boardGenRef.current) return;
+    if (devNote && !madeMistake) {
+      bumpMastery(masteryKey(line, devNote));
+    }
+    setFeedback('complete');
+  }, [runEngineTurn, devNote, madeMistake, line, bumpMastery]);
+
   // Freies Spiel: wenn Schwarz spielt, zieht die Engine den ersten Zug (mit kleiner Pause).
   useEffect(() => {
     if (mode === 'frei') {
-      scheduleDelay(() => void engineMove(), FIRST_MOVE_DELAY_MS);
+      scheduleDelay(() => void runEngineTurn(), FIRST_MOVE_DELAY_MS);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, line, engineMove]);
+  }, [mode, line, runEngineTurn]);
 
   const handleMove = (move: { from: string; to: string; promotion?: string }) => {
     const chess = chessRef.current;
@@ -333,7 +400,8 @@ export const OpeningTrainerView: React.FC = () => {
       setGameOverText(checkGameOver(chess));
       if (!chess.isGameOver()) {
         setEngineThinking(true); // blockiert sofort weiteren Input
-        scheduleDelay(() => void engineMove(), FREE_PLAY_DELAY_MS);
+        engineRetryRef.current = 0;
+        scheduleDelay(() => void runEngineTurn(), FREE_PLAY_DELAY_MS);
       }
       return;
     }
@@ -350,7 +418,14 @@ export const OpeningTrainerView: React.FC = () => {
     }
 
     const played = applyUci(chess, expectedMove);
-    if (!played) return;
+    if (!played) {
+      // Sicherheitsnetz: erwarteter Zug in dieser Stellung nicht spielbar
+      // (sollte durch den Injection-Legality-Filter praktisch ausgeschlossen sein).
+      console.warn(`[Trainer] Erwarteter Zug nicht spielbar: ${expectedMove}`);
+      setQueue([]);
+      setFeedback('complete');
+      return;
+    }
 
     const remaining = queue.slice(1);
     setHintLevel(0);
@@ -377,11 +452,20 @@ export const OpeningTrainerView: React.FC = () => {
         setFeedback(advanced.complete ? 'complete' : 'correct');
       }, OPPONENT_DELAY_MS);
     } else {
-      const complete = remaining.length === 0;
-      if (complete && devNote && !madeMistake) {
-        bumpMastery(masteryKey(line, devNote));
+      const queueEmpty = remaining.length === 0;
+      if (queueEmpty && chess.turn() !== line.color) {
+        // Skript zu Ende, aber der Gegner ist noch am Zug: Stockfish spielt die
+        // natürliche Schlussantwort, dann "Zweig abgeschlossen".
+        setQueue([]);
+        setFeedback('correct');
+        scheduleDelay(() => void playEngineFinale(), OPPONENT_DELAY_MS);
+      } else {
+        const complete = queueEmpty;
+        if (complete && devNote && !madeMistake) {
+          bumpMastery(masteryKey(line, devNote));
+        }
+        setFeedback(complete ? 'complete' : 'correct');
       }
-      setFeedback(complete ? 'complete' : 'correct');
     }
   };
 

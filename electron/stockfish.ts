@@ -26,6 +26,9 @@ export interface MultiPvResult {
 }
 
 export class StockfishEngine {
+  /** Max. Zeit ohne jegliche Engine-Ausgabe, bevor eine Suche als tot gilt. */
+  private static readonly OUTPUT_TIMEOUT_MS = 15000;
+
   private process: ChildProcess | null = null;
   private currentPath: string = '';
   private isReady: boolean = false;
@@ -97,9 +100,23 @@ export class StockfishEngine {
         let detectedName = 'Stockfish';
         let resolved = false;
 
+        // Prozess kann während des Handshakes sterben -> Promise sonst tot.
+        this.process.on('exit', () => {
+          this.isReady = false;
+          if (!resolved) {
+            resolved = true;
+            clearTimeout(timer);
+            resolve({ success: false, name: 'Engine process exited', path: this.currentPath });
+          }
+        });
+
         const timer = setTimeout(() => {
           if (!resolved) {
             resolved = true;
+            // Halbtoten Prozess aufräumen, sonst leakt er und stört künftige Inits.
+            try { this.process?.kill(); } catch (e) {}
+            this.process = null;
+            this.isReady = false;
             resolve({ success: false, name: 'Timeout on init', path: this.currentPath });
           }
         }, 8000);
@@ -167,7 +184,35 @@ export class StockfishEngine {
 
       const isWhiteToMove = fen.includes(' w ');
 
+      // Watchdog: Ohne Output-Aktivität gilt die Suche als tot (Crash/Kill),
+      // sonst würde die Queue für IMMER blockiert und die App "zieht nie".
+      // Wird bei jeder info-Zeile zurückgesetzt — legitime Suchen senden
+      // kontinuierlich Output.
+      let settled = false;
+      let watchdog: NodeJS.Timeout;
+      const resetWatchdog = () => {
+        clearTimeout(watchdog);
+        watchdog = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          console.warn('[Stockfish] Suche ohne Output — Notauslösung nach Inaktivität.');
+          try { this.process?.stdin?.write('stop\n'); } catch (e) {}
+          this.process?.stdout?.removeListener('data', onData);
+          this.process?.removeListener('exit', onExit);
+          resolve({ scoreCp, mate, bestMoveUci: '', pv, depth });
+        }, StockfishEngine.OUTPUT_TIMEOUT_MS);
+      };
+
+      const onExit = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(watchdog);
+        this.process?.stdout?.removeListener('data', onData);
+        resolve({ scoreCp, mate, bestMoveUci: '', pv, depth });
+      };
+
       const onData = (data: Buffer) => {
+        resetWatchdog();
         const lines = data.toString().split('\n');
         for (const rawLine of lines) {
           const line = rawLine.trim();
@@ -192,7 +237,10 @@ export class StockfishEngine {
           if (line.startsWith('bestmove')) {
             const bm = line.split(/\s+/)[1] || '';
             bestMoveUci = bm === '(none)' ? '' : bm;
+            settled = true;
+            clearTimeout(watchdog);
             this.process?.stdout?.removeListener('data', onData);
+            this.process?.removeListener('exit', onExit);
             // Reset MultiPV to 1
             this.process?.stdin?.write('setoption name MultiPV value 1\n');
             resolve({ scoreCp, mate, bestMoveUci, pv, depth });
@@ -201,7 +249,9 @@ export class StockfishEngine {
         }
       };
 
+      this.process?.once('exit', onExit);
       this.process?.stdout?.on('data', onData);
+      resetWatchdog();
       this.process?.stdin?.write('setoption name MultiPV value 1\n');
       this.process?.stdin?.write(`position fen ${fen}\n`);
       this.process?.stdin?.write(`go depth ${depth}\n`);
@@ -237,7 +287,48 @@ export class StockfishEngine {
       let bestMoveUci = '';
       let resolved = false;
 
+      // Watchdog wie bei evaluateFenInternal — ohne ihn blockiert eine
+      // gestorbene Engine die Queue für immer.
+      let watchdog: NodeJS.Timeout;
+      const settle = (result: MultiPvResult) => {
+        if (resolved) return;
+        resolved = true;
+        clearTimeout(watchdog);
+        this.process?.stdout?.removeListener('data', onData);
+        this.process?.removeListener('exit', onExit);
+        resolve(result);
+      };
+      const resetWatchdog = () => {
+        clearTimeout(watchdog);
+        watchdog = setTimeout(() => {
+          console.warn('[Stockfish] MultiPV-Suche ohne Output — Notauslösung nach Inaktivität.');
+          try { this.process?.stdin?.write('stop\n'); } catch (e) {}
+          const best = pvMap.get(1) || { uci: '', scoreCp: 0, pv: [] };
+          settle({
+            moves: Array.from(pvMap.values()),
+            bestMoveUci: best.uci,
+            scoreCp: best.scoreCp,
+            mate: best.mate,
+            pv: best.pv,
+            depth,
+          });
+        }, StockfishEngine.OUTPUT_TIMEOUT_MS);
+      };
+
+      const onExit = () => {
+        const best = pvMap.get(1) || { uci: '', scoreCp: 0, pv: [] };
+        settle({
+          moves: Array.from(pvMap.values()),
+          bestMoveUci: best.uci,
+          scoreCp: best.scoreCp,
+          mate: best.mate,
+          pv: best.pv,
+          depth,
+        });
+      };
+
       const onData = (data: Buffer) => {
+        resetWatchdog();
         const lines = data.toString().split('\n');
         for (const rawLine of lines) {
           const line = rawLine.trim();
@@ -268,14 +359,12 @@ export class StockfishEngine {
           if (line.startsWith('bestmove')) {
             const bm = line.split(/\s+/)[1] || '';
             bestMoveUci = bm === '(none)' ? '' : bm;
-            this.process?.stdout?.removeListener('data', onData);
             if (!resolved) {
-              resolved = true;
               const moves = Array.from({ length: multiPv }, (_, i) => pvMap.get(i + 1) || { uci: '', scoreCp: 0, pv: [] }).filter(m => m.uci);
               const best = pvMap.get(1) || { uci: bestMoveUci, scoreCp: 0, pv: [] };
               // Reset MultiPV
               this.process?.stdin?.write('setoption name MultiPV value 1\n');
-              resolve({
+              settle({
                 moves,
                 bestMoveUci: best.uci || bestMoveUci,
                 scoreCp: best.scoreCp,
@@ -288,7 +377,9 @@ export class StockfishEngine {
         }
       };
 
+      this.process?.once('exit', onExit);
       this.process?.stdout?.on('data', onData);
+      resetWatchdog();
       this.process?.stdin?.write(`setoption name MultiPV value ${multiPv}\n`);
       this.process?.stdin?.write(`position fen ${fen}\n`);
       this.process?.stdin?.write(`go depth ${depth}\n`);
