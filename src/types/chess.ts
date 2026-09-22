@@ -23,6 +23,8 @@ export interface QualitySummary {
   miss: number;
 }
 
+export type MissedIdea = 'mate' | 'capture' | 'fork' | 'check' | 'quiet';
+
 export interface EngineEvalResult {
   scoreCp: number;      // Always from White's perspective (+ = White advantage)
   mate?: number;        // Mate in X (+ = White wins, - = Black wins)
@@ -143,6 +145,34 @@ export interface PlayerStats {
     color: 'w' | 'b';
   } | null;
   coachingInsights: string[];
+  /** „Was hätte der Bestzug gebracht?" - Klassifikation aller Fehlerzüge */
+  overlookedIdeas: {
+    total: number;
+    counts: Record<MissedIdea, number>;
+    examples: {
+      san: string;
+      bestSan: string;
+      moveNumber: number;
+      idea: MissedIdea;
+      winChanceDrop: number;
+      date?: string;
+      openingName?: string;
+    }[];
+  };
+  /** Mattmuster aus verloren gegangenen Partien */
+  matePatterns: {
+    backRank: number;
+    smothered: number;
+    net: number;
+    total: number;
+  };
+  /** Varianten (tiefster Buch-Name), gruppiert nach Fehlerbelastung */
+  variationStats: {
+    variation: string;
+    games: number;
+    blunders: number;
+    avgAccuracy: number;
+  }[];
 }
 
 export interface ArchiveItem extends GameMetadata {

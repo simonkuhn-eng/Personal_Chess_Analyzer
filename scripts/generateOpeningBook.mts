@@ -33,14 +33,16 @@ async function loadTsv(letter: string): Promise<string> {
 function addLine(uciMoves: string[], label: string): boolean {
   try {
     const chess = new Chess();
-    epdSet.add(chess.fen().split(' ').slice(0, 4).join(' '));
+    const epd = () => chess.fen().split(' ').slice(0, 4).join(' ');
+    epdSet.add(epd());
+    // Jede Hauptlinien-Zwischenstellung erhaelt den schlichten Linien-Namen
+    // (laeuft VOR den Deviations -> spezifische Branch-Namen ueberschreiben
+    // nur Positionen ab dem Abweichungspunkt).
+    if (!nameMap.has(epd())) nameMap.set(epd(), { eco: 'REP', name: label });
     for (const u of uciMoves) {
       chess.move({ from: u.slice(0, 2) as never, to: u.slice(2, 4) as never, promotion: u[4] as never });
-      epdSet.add(chess.fen().split(' ').slice(0, 4).join(' '));
-    }
-    const finalEpd = chess.fen().split(' ').slice(0, 4).join(' ');
-    if (!nameMap.has(finalEpd)) {
-      nameMap.set(finalEpd, { eco: 'REP', name: label });
+      epdSet.add(epd());
+      if (!nameMap.has(epd())) nameMap.set(epd(), { eco: 'REP', name: label });
     }
     return true;
   } catch {
@@ -91,15 +93,18 @@ for (const line of REPERTOIRE_LINES) {
       }
       // Erfolgreich gelaufene Abweichung als Linie aufnehmen
       const chess2 = new Chess();
-      epdSet.add(chess2.fen().split(' ').slice(0, 4).join(' '));
+      const branchEpd = () => chess2.fen().split(' ').slice(0, 4).join(' ');
+      epdSet.add(branchEpd());
       for (let i = 0; i < dev.atPly; i++) {
         const u = line.mainMoves[i];
         chess2.move({ from: u.slice(0, 2) as never, to: u.slice(2, 4) as never, promotion: u[4] as never });
-        epdSet.add(chess2.fen().split(' ').slice(0, 4).join(' '));
+        epdSet.add(branchEpd());
+        if (!nameMap.has(branchEpd())) nameMap.set(branchEpd(), { eco: 'REP', name: `${line.name} – ${dev.eco}` });
       }
       for (const u of branch) {
         chess2.move({ from: u.slice(0, 2) as never, to: u.slice(2, 4) as never, promotion: u[4] as never });
-        epdSet.add(chess2.fen().split(' ').slice(0, 4).join(' '));
+        epdSet.add(branchEpd());
+        if (!nameMap.has(branchEpd())) nameMap.set(branchEpd(), { eco: 'REP', name: `${line.name} – ${dev.eco}` });
       }
       const finalEpd = chess2.fen().split(' ').slice(0, 4).join(' ');
       if (!nameMap.has(finalEpd)) {
@@ -128,18 +133,24 @@ for (const letter of LETTERS) {
       const uci = sanPgnToUci(pgn);
       parsed++;
 
-      // Alle Zwischenstellungen als EPD sammeln (inkl. Startstellung)
+      // Alle Zwischenstellungen als EPD sammeln (inkl. Startstellung) und
+      // mit dem Linien-Namen taggen (Namens-Vererbung): jede Buchposition
+      // erhaelt so die konkreteste Variante, die sie enthaelt. Kuerzere
+      // Linien (a-e aufsteigend) setzen den Namen zuerst; laengere
+      // Transpositions-Fortsetzungen ueberschreiben NICHT.
       const chess = new Chess();
-      epdSet.add(chess.fen().split(' ').slice(0, 4).join(' '));
+      const walkEpd = () => chess.fen().split(' ').slice(0, 4).join(' ');
+      epdSet.add(walkEpd());
+      if (!nameMap.has(walkEpd())) nameMap.set(walkEpd(), { eco, name });
       for (const u of uci) {
         chess.move({ from: u.slice(0, 2) as never, to: u.slice(2, 4) as never, promotion: u[4] as never });
-        epdSet.add(chess.fen().split(' ').slice(0, 4).join(' '));
+        epdSet.add(walkEpd());
+        if (!nameMap.has(walkEpd())) nameMap.set(walkEpd(), { eco, name });
       }
 
-      // Name an ENDSTELLUNG hängen (kürzeste Linie gewinnt, da ECO nach
-      // Buchstaben aufsteigend verarbeitet wird — Endstellungen von langen
-      // Transpositions-Fortsetzungen überschreiben nicht).
-      const finalEpd = chess.fen().split(' ').slice(0, 4).join(' ');
+      // Name an ENDSTELLUNG immer setzen, falls noch frei (kann durch
+      // Vererbung oben bereits belegt sein)
+      const finalEpd = walkEpd();
       if (!nameMap.has(finalEpd)) {
         nameMap.set(finalEpd, { eco, name });
       }

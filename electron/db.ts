@@ -2,6 +2,9 @@ import { app } from 'electron';
 import path from 'path';
 import fs from 'fs';
 import { GameAnalysis, GameMetadata, PlayerStats } from '../src/types/chess';
+import { classifyMissedIdea, classifyMatePattern, MISSED_IDEA_LABELS } from '../src/utils/moveInsights';
+import { getBookOpening, isKnownBookPosition } from '../src/utils/openingBook';
+import type { MissedIdea } from '../src/types/chess';
 
 // chess.com/Lichess-Zeitkontrollen einordnen: "600+5", "300", "60/1+3", "1/259199" etc.
 function classifyTimeControl(timeControl?: string): string {
@@ -166,6 +169,11 @@ export class ChessDatabase {
     > = {};
 
     const blunderedPieces: Record<string, number> = { p: 0, n: 0, b: 0, r: 0, q: 0 };
+    const ideaCounts: Record<MissedIdea, number> = { mate: 0, capture: 0, fork: 0, check: 0, quiet: 0 };
+    let ideaTotal = 0;
+    const ideaExamples: PlayerStats['overlookedIdeas']['examples'] = [];
+    const matePatterns = { backRank: 0, smothered: 0, net: 0, total: 0 };
+    const variationMap: Record<string, { games: number; blunders: number; accSum: number }> = {};
     const openingMap: Record<
       string,
       { name: string; eco: string; games: number; wins: number; losses: number; draws: number; accSum: number; blunders: number; whiteGames: number; whiteWins: number; blackGames: number; blackWins: number }
@@ -175,6 +183,37 @@ export class ChessDatabase {
       const isWhite = game.white.toLowerCase().includes(cleanTarget);
       const isBlack = game.black.toLowerCase().includes(cleanTarget);
       const userColor: 'w' | 'b' = isBlack && !isWhite ? 'b' : 'w';
+
+      // Varianten-Zuordnung: tiefster Buch-Name, bevor die Partie ins Unbekannte geht
+      let currentVariation: string | null = null;
+      for (const move of game.moves) {
+        if (isKnownBookPosition(move.fenAfter)) {
+          currentVariation = getBookOpening(move.fenAfter)?.name ?? currentVariation;
+        } else {
+          break;
+        }
+      }
+      const variationKey = currentVariation || game.openingName || 'Ohne Theorielinie';
+      if (!variationMap[variationKey]) {
+        variationMap[variationKey] = { games: 0, blunders: 0, accSum: 0 };
+      }
+      variationMap[variationKey].games++;
+      const userAccInsights = userColor === 'w' ? game.accuracyWhite : game.accuracyBlack;
+      if (userAccInsights > 0) variationMap[variationKey].accSum += userAccInsights;
+
+      // Mattmuster: nur verlorene Partien, letzter Zug ist Matt des Gegners
+      const userLost =
+        (userColor === 'w' && game.result === '0-1') || (userColor === 'b' && game.result === '1-0');
+      if (userLost && game.moves.length > 0) {
+        const last = game.moves[game.moves.length - 1];
+        if (last.isCheckmate && last.color !== userColor) {
+          const pattern = classifyMatePattern(last.fenBefore, last.uci);
+          if (pattern) {
+            matePatterns[pattern]++;
+            matePatterns.total++;
+          }
+        }
+      }
 
       // Win / Loss / Draw
       if (game.result === '1-0') {
@@ -269,6 +308,27 @@ export class ChessDatabase {
           }
 
           openingMap[opKey].blunders++;
+          variationMap[variationKey].blunders++;
+
+          // "Was hätte der Bestzug gebracht?" - Idee klassifizieren
+          const ideaResult = classifyMissedIdea(
+            move.fenBefore,
+            move.evalBefore?.bestMoveUci || '',
+            move.captured
+          );
+          if (ideaResult) {
+            ideaTotal++;
+            ideaCounts[ideaResult.idea]++;
+            ideaExamples.push({
+              san: move.san,
+              bestSan: ideaResult.bestSan,
+              moveNumber: move.moveNumber,
+              idea: ideaResult.idea,
+              winChanceDrop: move.winChanceDrop,
+              date: game.date,
+              openingName: game.openingName || game.eco,
+            });
+          }
 
           // Fehlerschwere: Gewinnchancen-Verlust akkumulieren + schlimmsten Fehler tracken
           errorSeveritySum += move.winChanceDrop;
@@ -345,9 +405,38 @@ export class ChessDatabase {
     const avgErrorSeverity =
       errorSeverityCount > 0 ? Math.round((errorSeveritySum / errorSeverityCount) * 10) / 10 : 0;
 
+    // "Was hätte der Bestzug gebracht?" - Top-Beispiele nach Fehlerschwere
+    const topIdeaExamples = ideaExamples
+      .sort((a, b) => b.winChanceDrop - a.winChanceDrop)
+      .slice(0, 5);
+
+    // Varianten-Ranking: Fehlerbelastung absteigend, min. 1 Fehler
+    const variationStats = Object.entries(variationMap)
+      .map(([variation, s]) => ({
+        variation,
+        games: s.games,
+        blunders: s.blunders,
+        avgAccuracy: s.games > 0 ? Math.round((s.accSum / s.games) * 10) / 10 : 0,
+      }))
+      .filter((v) => v.blunders > 0)
+      .sort((a, b) => b.blunders - a.blunders)
+      .slice(0, 7);
+
     // Dynamic Coaching Insights
     const coachingInsights: string[] = [];
     const totalBlunders = openingBlunders + middlegameBlunders + endgameBlunders;
+
+    // "Was hätte der Bestzug gebracht?" - häufigste übersehene Idee
+    if (ideaTotal > 0) {
+      const ideasSorted = Object.entries(ideaCounts).sort((a, b) => b[1] - a[1]);
+      const [topIdea, topIdeaCount] = ideasSorted[0];
+      if (topIdeaCount > 0) {
+        const label = MISSED_IDEA_LABELS[topIdea as MissedIdea];
+        coachingInsights.push(
+          `🧩 **Übersehene Ideen (${label})**: In ${topIdeaCount} von ${ideaTotal} Fehlerfällen war die bessere Idee: ${label.toLowerCase()}. Nach jedem Gegner-Zug aktiv nach Motiven suchen: hängende Figuren, Mattmuster, Gabeln.`
+        );
+      }
+    }
 
     if (totalBlunders > 0) {
       const midPct = Math.round((middlegameBlunders / totalBlunders) * 100);
@@ -450,6 +539,13 @@ export class ChessDatabase {
       avgErrorSeverity,
       worstError,
       coachingInsights,
+      overlookedIdeas: {
+        total: ideaTotal,
+        counts: ideaCounts,
+        examples: topIdeaExamples,
+      },
+      matePatterns,
+      variationStats,
     };
   }
 }

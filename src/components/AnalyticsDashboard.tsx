@@ -1,6 +1,9 @@
 import React from 'react';
 import { PlayerStats } from '../types/chess';
-import { Target, TrendingUp, AlertTriangle, ShieldCheck, BookOpen, Brain, Sparkles, LineChart, Timer, Gauge } from 'lucide-react';
+import { Target, TrendingUp, AlertTriangle, ShieldCheck, BookOpen, Brain, Sparkles, LineChart, Timer, Gauge, Eye, Skull } from 'lucide-react';
+import { MISSED_IDEA_LABELS } from '../utils/moveInsights';
+
+const IDEA_LABELS: Record<string, string> = MISSED_IDEA_LABELS;
 
 interface AnalyticsDashboardProps {
   stats: PlayerStats | null;
@@ -361,6 +364,112 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
         </div>
       </div>
 
+      {/* Übersehene Züge & Mattmuster */}
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
+        <div style={{ background: '#1c1b18', border: '1px solid #2e2b24', borderRadius: '12px', padding: '20px' }}>
+          <h3 style={{ fontSize: '1rem', fontWeight: 700, marginBottom: '4px', color: '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <Eye size={18} color="#81b64c" />
+            <span>Übersehene Züge &amp; Ideen</span>
+          </h3>
+          <div style={{ fontSize: '0.78rem', color: '#7d7b74', marginBottom: '14px' }}>
+            Was der Engine-Bestzug in deinen Fehlerpositionen gebracht hätte
+          </div>
+
+          {stats.overlookedIdeas.total === 0 ? (
+            <div style={{ color: '#a8a6a0', fontSize: '0.84rem' }}>Noch keine Fehlerzüge analysiert.</div>
+          ) : (
+            <>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '14px' }}>
+                {(['mate', 'capture', 'fork', 'check', 'quiet'] as const).map((idea) => {
+                  const count = stats.overlookedIdeas.counts[idea];
+                  if (count === 0) return null;
+                  const isTop = idea === (Object.entries(stats.overlookedIdeas.counts).sort((a, b) => b[1] - a[1])[0]?.[0]);
+                  return (
+                    <div
+                      key={idea}
+                      style={{
+                        background: '#24231e',
+                        border: `1px solid ${isTop ? '#81b64c' : '#2e2b24'}`,
+                        borderRadius: '8px',
+                        padding: '8px 12px',
+                        fontSize: '0.8rem',
+                        color: '#e0dfdb',
+                      }}
+                    >
+                      <strong style={{ color: isTop ? '#81b64c' : '#ffffff' }}>{count}x</strong> {IDEA_LABELS[idea]}
+                    </div>
+                  );
+                })}
+              </div>
+              {stats.overlookedIdeas.examples.map((ex, idx) => (
+                <div
+                  key={idx}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'baseline',
+                    gap: '10px',
+                    padding: '8px 10px',
+                    borderRadius: '6px',
+                    background: '#24231e',
+                    border: '1px solid #2e2b24',
+                    marginBottom: '6px',
+                    fontSize: '0.82rem',
+                  }}
+                >
+                  <span style={{ color: '#7d7b74', minWidth: '58px' }}>Zug {ex.moveNumber}</span>
+                  <span style={{ color: '#ff7b78', fontWeight: 700 }}>{ex.san}</span>
+                  <span style={{ color: '#7d7b74' }}>→</span>
+                  <span style={{ color: '#81b64c', fontWeight: 700 }}>{ex.bestSan}</span>
+                  <span style={{ color: '#a8a6a0', marginLeft: 'auto' }}>{IDEA_LABELS[ex.idea]}</span>
+                </div>
+              ))}
+            </>
+          )}
+        </div>
+
+        <div style={{ background: '#1c1b18', border: '1px solid #2e2b24', borderRadius: '12px', padding: '20px' }}>
+          <h3 style={{ fontSize: '1rem', fontWeight: 700, marginBottom: '4px', color: '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <Skull size={18} color="#ca3431" />
+            <span>Mattmuster (verlorene Partien)</span>
+          </h3>
+          <div style={{ fontSize: '0.78rem', color: '#7d7b74', marginBottom: '14px' }}>
+            Wie du mattgesetzt wurdest - {stats.matePatterns.total}x insgesamt
+          </div>
+
+          {stats.matePatterns.total === 0 ? (
+            <div style={{ color: '#81b64c', fontSize: '0.84rem' }}>
+              Keine Mattniederlagen in den analysierten Partien. Weiter so!
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              {([
+                { key: 'backRank', label: 'Grundlinienmatt', hint: 'König auf der Grundlinie eingesperrt' },
+                { key: 'smothered', label: 'Ersticktes Matt', hint: 'König von eigenen Steinen umstellt' },
+                { key: 'net', label: 'Mattnetz', hint: 'König schlicht überlaufen' },
+              ] as const).map(({ key, label, hint }) => {
+                const count = stats.matePatterns[key];
+                const pct = stats.matePatterns.total > 0 ? Math.round((count / stats.matePatterns.total) * 100) : 0;
+                return (
+                  <div key={key}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.84rem', marginBottom: '4px' }}>
+                      <span style={{ color: '#cbc9c4' }}>
+                        {label} <span style={{ color: '#7d7b74', fontSize: '0.76rem' }}>· {hint}</span>
+                      </span>
+                      <span style={{ fontWeight: 700, color: count > 0 ? '#ff7b78' : '#7d7b74' }}>
+                        {count}x ({pct}%)
+                      </span>
+                    </div>
+                    <div style={{ width: '100%', height: '8px', background: '#24231e', borderRadius: '4px', overflow: 'hidden' }}>
+                      <div style={{ height: '100%', background: '#ca3431', width: `${pct}%` }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
       {/* Opening Performance */}
       <div style={{ background: '#1c1b18', border: '1px solid #2e2b24', borderRadius: '12px', padding: '20px' }}>
         <h3 style={{ fontSize: '1rem', fontWeight: 700, marginBottom: '14px', color: '#ffffff' }}>
@@ -403,6 +512,40 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
           </tbody>
         </table>
       </div>
+
+      {/* Schwierigste Varianten */}
+      {stats.variationStats.length > 0 && (
+        <div style={{ background: '#1c1b18', border: '1px solid #2e2b24', borderRadius: '12px', padding: '20px' }}>
+          <h3 style={{ fontSize: '1rem', fontWeight: 700, marginBottom: '4px', color: '#ffffff' }}>
+            Schwierigste Varianten
+          </h3>
+          <div style={{ fontSize: '0.78rem', color: '#7d7b74', marginBottom: '14px' }}>
+            Theorie-Varianten mit den meisten Fehlern - hier lohnt sich Repetition
+          </div>
+          <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
+            <thead>
+              <tr style={{ borderBottom: '1px solid #2b2922', color: '#a8a6a0', fontSize: '0.76rem', textTransform: 'uppercase' }}>
+                <th style={{ padding: '8px 12px' }}>Variante</th>
+                <th style={{ padding: '8px 12px' }}>Partien</th>
+                <th style={{ padding: '8px 12px' }}>Fehler</th>
+                <th style={{ padding: '8px 12px' }}>Genauigkeit</th>
+              </tr>
+            </thead>
+            <tbody>
+              {stats.variationStats.map((v, idx) => (
+                <tr key={idx} style={{ borderBottom: '1px solid #24231e' }}>
+                  <td style={{ padding: '10px 12px', fontWeight: 600, color: '#ffffff' }}>{v.variation}</td>
+                  <td style={{ padding: '10px 12px', color: '#cbc9c4' }}>{v.games}</td>
+                  <td style={{ padding: '10px 12px', color: '#ff7b78', fontWeight: 700 }}>{v.blunders}</td>
+                  <td style={{ padding: '10px 12px', fontWeight: 700, color: v.avgAccuracy >= 75 ? '#81b64c' : v.avgAccuracy >= 60 ? '#d5a450' : '#ff7b78' }}>
+                    {v.avgAccuracy}%
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 };
