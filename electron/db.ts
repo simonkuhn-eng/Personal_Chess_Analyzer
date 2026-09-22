@@ -3,6 +3,20 @@ import path from 'path';
 import fs from 'fs';
 import { GameAnalysis, GameMetadata, PlayerStats } from '../src/types/chess';
 
+// chess.com/Lichess-Zeitkontrollen einordnen: "600+5", "300", "60/1+3", "1/259199" etc.
+function classifyTimeControl(timeControl?: string): string {
+  if (!timeControl) return 'Unbekannt';
+  const m = timeControl.match(/^(\d+)/);
+  if (!m) return 'Unbekannt';
+  const base = parseInt(m[1], 10);
+  // Lichess-Korrespondenz/Unlimited: sehr große Basis bei "1/N" Format
+  if (base > 3600) return 'Unbekannt';
+  if (base < 180) return 'Bullet';
+  if (base < 480) return 'Blitz';
+  if (base < 1500) return 'Schnellschach';
+  return 'Klassisch';
+}
+
 interface DbData {
   games: GameAnalysis[];
 }
@@ -143,6 +157,14 @@ export class ChessDatabase {
     let middlegameBlunders = 0;
     let endgameBlunders = 0;
 
+    let errorSeveritySum = 0;
+    let errorSeverityCount = 0;
+    let worstError: PlayerStats['worstError'] = null;
+    const timeControlMap: Record<
+      string,
+      { games: number; wins: number; losses: number; draws: number; accSum: number }
+    > = {};
+
     const blunderedPieces: Record<string, number> = { p: 0, n: 0, b: 0, r: 0, q: 0 };
     const openingMap: Record<
       string,
@@ -170,6 +192,22 @@ export class ChessDatabase {
       if (userAcc > 0) {
         totalAcc += userAcc;
         countedAccGames++;
+      }
+
+      // Zeitkontrollen-Bucket (Bullet/Blitz/Rapid/Klassisch/Unbekannt)
+      const tcLabel = classifyTimeControl(game.timeControl);
+      if (!timeControlMap[tcLabel]) {
+        timeControlMap[tcLabel] = { games: 0, wins: 0, losses: 0, draws: 0, accSum: 0 };
+      }
+      const tcBucket = timeControlMap[tcLabel];
+      tcBucket.games++;
+      if (userAcc > 0) tcBucket.accSum += userAcc;
+      if ((game.result === '1-0' && userColor === 'w') || (game.result === '0-1' && userColor === 'b')) {
+        tcBucket.wins++;
+      } else if ((game.result === '0-1' && userColor === 'w') || (game.result === '1-0' && userColor === 'b')) {
+        tcBucket.losses++;
+      } else {
+        tcBucket.draws++;
       }
 
       // Openings aggregation
@@ -231,6 +269,20 @@ export class ChessDatabase {
           }
 
           openingMap[opKey].blunders++;
+
+          // Fehlerschwere: Gewinnchancen-Verlust akkumulieren + schlimmsten Fehler tracken
+          errorSeveritySum += move.winChanceDrop;
+          errorSeverityCount++;
+          if (!worstError || move.winChanceDrop > worstError.winChanceDrop) {
+            worstError = {
+              san: move.san,
+              moveNumber: move.moveNumber,
+              winChanceDrop: move.winChanceDrop,
+              date: game.date,
+              openingName: game.openingName || game.eco,
+              color: userColor,
+            };
+          }
         }
       }
     }
@@ -253,6 +305,45 @@ export class ChessDatabase {
         blackWins: op.blackWins,
       }))
       .sort((a, b) => b.games - a.games);
+
+    // Genauigkeits-Verlauf: chronologisch nach Partien, nur analysierte (accuracy > 0)
+    const accuracyHistory = playerGames
+      .filter((g) => {
+        const isBlack = g.black.toLowerCase().includes(cleanTarget);
+        const isWhite = g.white.toLowerCase().includes(cleanTarget);
+        const userColor: 'w' | 'b' = isBlack && !isWhite ? 'b' : 'w';
+        return (userColor === 'w' ? g.accuracyWhite : g.accuracyBlack) > 0;
+      })
+      .map((g) => {
+        const isBlack = g.black.toLowerCase().includes(cleanTarget);
+        const isWhite = g.white.toLowerCase().includes(cleanTarget);
+        const userColor: 'w' | 'b' = isBlack && !isWhite ? 'b' : 'w';
+        const win = (userColor === 'w' && g.result === '1-0') || (userColor === 'b' && g.result === '0-1');
+        const draw = g.result === '1/2-1/2';
+        return {
+          date: g.date,
+          accuracy: userColor === 'w' ? g.accuracyWhite : g.accuracyBlack,
+          result: g.result,
+          win,
+          draw,
+        };
+      })
+      .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+
+    const timeControlStats = Object.entries(timeControlMap)
+      .map(([label, s]) => ({
+        label,
+        games: s.games,
+        wins: s.wins,
+        losses: s.losses,
+        draws: s.draws,
+        avgAccuracy: s.games > 0 ? Math.round((s.accSum / s.games) * 10) / 10 : 0,
+        winRate: s.games > 0 ? Math.round((s.wins / s.games) * 100) : 0,
+      }))
+      .sort((a, b) => b.games - a.games);
+
+    const avgErrorSeverity =
+      errorSeverityCount > 0 ? Math.round((errorSeveritySum / errorSeverityCount) * 10) / 10 : 0;
 
     // Dynamic Coaching Insights
     const coachingInsights: string[] = [];
@@ -291,6 +382,24 @@ export class ChessDatabase {
         coachingInsights.push(
           `♟️ **Taktische Verwundbarkeit (${pieceName})**: Am häufigsten verlierst du oder stellst ein: **${pieceName}** (${piecesSorted[0][1]}x). Halte vor jedem Zug kurz inne: "Steht mein(e) ${pieceName} sicher und gedeckt?".`
         );
+      }
+
+      // Fehlerschwere-Insight: avg severity relative to mistake threshold (15%)
+      if (avgErrorSeverity > 0) {
+        if (avgErrorSeverity >= 22) {
+          coachingInsights.push(
+            `🌡️ **Fehler haben es in sich**: Deine Fehler kosten im Schnitt ${avgErrorSeverity.toFixed(1)}%-Punkte Gewinnchance - das ist nahe an Patzer-Niveau. Rechne vor jedem Zug kurz durch: "Welche Figuren hängen jetzt und nach meinem Zug?"`
+          );
+        } else {
+          coachingInsights.push(
+            `🌡️ **Fehlerschwere moderat**: Deine Fehler kosten im Schnitt ${avgErrorSeverity.toFixed(1)}%-Punkte Gewinnchance. Kleiner Hebel: Nach jedem Gegner-Zug 3 Sekunden "Was hat sich geändert?" checken.`
+          );
+        }
+        if (worstError) {
+          coachingInsights.push(
+            `💥 **Teuerster Fehler**: ${worstError.san} (Zug ${worstError.moveNumber}${worstError.openingName ? `, ${worstError.openingName}` : ''}) kostete ${Math.round(worstError.winChanceDrop)}%-Punkte Gewinnchance.`
+          );
+        }
       }
     } else {
       coachingInsights.push(
@@ -336,6 +445,10 @@ export class ChessDatabase {
         q: blunderedPieces.q,
       },
       openingsStats,
+      accuracyHistory,
+      timeControlStats,
+      avgErrorSeverity,
+      worstError,
       coachingInsights,
     };
   }

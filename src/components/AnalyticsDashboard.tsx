@@ -1,6 +1,6 @@
 import React from 'react';
 import { PlayerStats } from '../types/chess';
-import { Target, TrendingUp, AlertTriangle, ShieldCheck, BookOpen, Brain, Sparkles } from 'lucide-react';
+import { Target, TrendingUp, AlertTriangle, ShieldCheck, BookOpen, Brain, Sparkles, LineChart, Timer, Gauge } from 'lucide-react';
 
 interface AnalyticsDashboardProps {
   stats: PlayerStats | null;
@@ -42,6 +42,22 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
     n: { label: 'Springer', icon: '♘' },
     p: { label: 'Bauer', icon: '♙' },
   };
+
+  // --- Fortschritts-Verlauf (Genauigkeit chronologisch) ---
+  const history = stats.accuracyHistory;
+  const recentCount = Math.min(5, history.length);
+  const recentAvg = recentCount > 0 ? history.slice(-recentCount).reduce((s, h) => s + h.accuracy, 0) / recentCount : 0;
+  const overallAvg = history.length > 0 ? history.reduce((s, h) => s + h.accuracy, 0) / history.length : 0;
+  const formDelta = recentCount > 0 ? Math.round((recentAvg - overallAvg) * 10) / 10 : 0;
+  // SVG-Koordinaten (y: 40..100 % Genauigkeit auf Plot-Höhe gemappt)
+  const chartW = 720;
+  const chartH = 150;
+  const chartPad = 14;
+  const plotH = chartH - 2 * chartPad;
+  const accToY = (acc: number) => chartH - chartPad - ((Math.max(40, Math.min(100, acc)) - 40) / 60) * plotH;
+  const accToX = (i: number) => chartPad + (history.length > 1 ? (i / (history.length - 1)) * (chartW - 2 * chartPad) : (chartW - 2 * chartPad) / 2);
+  const trendPath = history.map((h, i) => `${i === 0 ? 'M' : 'L'} ${accToX(i).toFixed(1)} ${accToY(h.accuracy).toFixed(1)}`).join(' ');
+  const avgY = accToY(overallAvg);
 
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '20px', overflowY: 'auto', paddingRight: '6px' }}>
@@ -129,6 +145,105 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
           ) : (
             <div style={{ color: '#a8a6a0', fontSize: '0.8rem', lineHeight: '1.4' }}>Weitere Partien derselben Eröffnung sammeln, bevor du sie bewertest.</div>
           )}
+        </div>
+      </div>
+
+      {/* Fortschritts-Verlauf */}
+      {history.length >= 2 && (
+        <div style={{ background: '#1c1b18', border: '1px solid #2e2b24', borderRadius: '12px', padding: '20px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
+            <h3 style={{ fontSize: '1rem', fontWeight: 700, color: '#ffffff', display: 'flex', alignItems: 'center', gap: '8px', margin: 0 }}>
+              <LineChart size={18} color="#81b64c" />
+              <span>Entwicklung der Genauigkeit ({history.length} Partien)</span>
+            </h3>
+            {recentCount > 0 && (
+              <div style={{ fontSize: '0.84rem', fontWeight: 700, color: formDelta >= 0 ? '#81b64c' : '#ff7b78' }}>
+                {formDelta >= 0 ? '▲' : '▼'} {Math.abs(formDelta)} % Punkte: letzte {recentCount} vs. Gesamt-Ø
+              </div>
+            )}
+          </div>
+          <svg viewBox={`0 0 ${chartW} ${chartH}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
+            {/* Ø-Linie */}
+            <line x1={chartPad} y1={avgY} x2={chartW - chartPad} y2={avgY} stroke="#3a372f" strokeWidth={1} strokeDasharray="4 4" />
+            <text x={chartW - chartPad} y={avgY - 4} textAnchor="end" fontSize={10} fill="#7d7b74">
+              Ø {overallAvg.toFixed(1)}%
+            </text>
+            <path d={trendPath} fill="none" stroke="#81b64c" strokeWidth={2} strokeLinejoin="round" />
+            {history.map((h, i) => (
+              <circle
+                key={i}
+                cx={accToX(i)}
+                cy={accToY(h.accuracy)}
+                r={i >= history.length - 5 ? 4 : 2.5}
+                fill={h.win ? '#81b64c' : h.draw ? '#d5a450' : '#ca3431'}
+                opacity={i >= history.length - 5 ? 1 : 0.75}
+              />
+            ))}
+          </svg>
+          <div style={{ display: 'flex', gap: '16px', marginTop: '8px', fontSize: '0.75rem', color: '#7d7b74' }}>
+            <span><span style={{ color: '#81b64c' }}>●</span> Sieg</span>
+            <span><span style={{ color: '#d5a450' }}>●</span> Remis</span>
+            <span><span style={{ color: '#ca3431' }}>●</span> Niederlage</span>
+            <span style={{ marginLeft: 'auto' }}>{history[0]?.date || ''} → {history[history.length - 1]?.date || ''}</span>
+          </div>
+        </div>
+      )}
+
+      {/* Fehlerschwere & Zeitkontrollen */}
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
+        <div style={{ background: '#1c1b18', border: '1px solid #2e2b24', borderRadius: '12px', padding: '20px' }}>
+          <h3 style={{ fontSize: '1rem', fontWeight: 700, marginBottom: '16px', color: '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <Gauge size={18} color="#81b64c" />
+            <span>Fehlerschwere (mistake + blunder)</span>
+          </h3>
+          <div style={{ display: 'flex', gap: '24px', marginBottom: '16px' }}>
+            <div>
+              <div style={{ fontSize: '1.6rem', fontWeight: 800, color: '#ffffff' }}>{stats.avgErrorSeverity.toFixed(1)}</div>
+              <div style={{ fontSize: '0.78rem', color: '#a8a6a0' }}>Ø %-Punkte Gewinnchance pro Fehler</div>
+            </div>
+            {stats.worstError && (
+              <div>
+                <div style={{ fontSize: '1.6rem', fontWeight: 800, color: '#ff7b78' }}>
+                  {stats.worstError.san} <span style={{ fontSize: '0.9rem', fontWeight: 600 }}>({Math.round(stats.worstError.winChanceDrop)}%)</span>
+                </div>
+                <div style={{ fontSize: '0.78rem', color: '#a8a6a0' }}>
+                  Teuerster Fehler: Zug {stats.worstError.moveNumber}
+                  {stats.worstError.openingName ? ` • ${stats.worstError.openingName}` : ''}
+                  {stats.worstError.date ? ` • ${stats.worstError.date}` : ''}
+                </div>
+              </div>
+            )}
+          </div>
+          <div style={{ fontSize: '0.78rem', color: '#7d7b74', lineHeight: '1.5' }}>
+            Misst, wie stark deine Fehler die Gewinnchance kappen. Hoher Wert = seltene, aber brutale Fehler (Taktik übersehen!); niedriger Wert = viele kleine Positionsschwächen.
+          </div>
+        </div>
+
+        <div style={{ background: '#1c1b18', border: '1px solid #2e2b24', borderRadius: '12px', padding: '20px' }}>
+          <h3 style={{ fontSize: '1rem', fontWeight: 700, marginBottom: '16px', color: '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <Timer size={18} color="#81b64c" />
+            <span>Leistung nach Zeitkontrolle</span>
+          </h3>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
+            <thead>
+              <tr style={{ borderBottom: '1px solid #2b2922', color: '#a8a6a0', fontSize: '0.76rem', textTransform: 'uppercase' }}>
+                <th style={{ padding: '6px 8px', textAlign: 'left' }}>Modus</th>
+                <th style={{ padding: '6px 8px', textAlign: 'left' }}>Partien</th>
+                <th style={{ padding: '6px 8px', textAlign: 'left' }}>Siegrate</th>
+                <th style={{ padding: '6px 8px', textAlign: 'left' }}>Genauigkeit</th>
+              </tr>
+            </thead>
+            <tbody>
+              {stats.timeControlStats.map((tc) => (
+                <tr key={tc.label} style={{ borderBottom: '1px solid #24231e' }}>
+                  <td style={{ padding: '8px', fontWeight: 600, color: '#ffffff' }}>{tc.label}</td>
+                  <td style={{ padding: '8px', color: '#cbc9c4' }}>{tc.games}</td>
+                  <td style={{ padding: '8px', color: '#cbc9c4' }}>{tc.winRate}%</td>
+                  <td style={{ padding: '8px', fontWeight: 700, color: '#81b64c' }}>{tc.avgAccuracy}%</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </div>
 

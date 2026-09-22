@@ -117,6 +117,31 @@ export interface PlayerStats {
     blackGames: number;
     blackWins: number;
   }[];
+  accuracyHistory: {
+    date?: string;
+    accuracy: number;
+    result: string;
+    win: boolean;
+    draw: boolean;
+  }[];
+  timeControlStats: {
+    label: string;
+    games: number;
+    wins: number;
+    losses: number;
+    draws: number;
+    avgAccuracy: number;
+    winRate: number;
+  }[];
+  avgErrorSeverity: number;
+  worstError: {
+    san: string;
+    moveNumber: number;
+    winChanceDrop: number;
+    date?: string;
+    openingName?: string;
+    color: 'w' | 'b';
+  } | null;
   coachingInsights: string[];
 }
 
