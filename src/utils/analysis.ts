@@ -43,10 +43,26 @@ export interface ClassifyMoveParams {
   isOnlyGoodMove?: boolean;
   missedMateOrWin?: boolean;
   plyNumber: number;
+  /** Zug führt zu einer bekannten ECO-Buchstellung (Transpositionen inklusive). */
+  isBookMove?: boolean;
+  /** Optionaler ECO-Name der Buchstellung, für den Kommentar. */
+  bookName?: string | null;
 }
 
 export function classifyMove(params: ClassifyMoveParams): { quality: MoveQuality; comment: string; winChanceDrop: number } {
   const { color, evalBefore, evalAfter, isPlayedMoveBest, isSacrifice, isOnlyGoodMove, missedMateOrWin, plyNumber } = params;
+
+  // Buchzug: Solange die Partie noch in einer bekannten ECO-Linie ist,
+  // wird ALS Buchzug markiert — die normale Klassifikation (Best, Ungenauigkeit
+  // etc.) greift erst, sobald die Buchlinie verlassen wurde. Das steuert der
+  // Caller über isBookMove (Out-of-Book-Latch in analyzeGame).
+  if (params.isBookMove) {
+    return {
+      quality: 'book',
+      comment: params.bookName ? `Buchzug (${params.bookName})` : 'Buchzug aus der Eröffnungstheorie',
+      winChanceDrop: 0,
+    };
+  }
 
   // Book moves (first 3-5 standard moves if evaluation is near equal)
   if (plyNumber <= 8 && Math.abs(evalAfter.scoreCp) <= 30 && isPlayedMoveBest) {

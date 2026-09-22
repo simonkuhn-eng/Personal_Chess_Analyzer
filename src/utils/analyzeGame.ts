@@ -1,5 +1,6 @@
 import { parsePgnMetadata, extractMovesFromPgn } from './pgn';
 import { calculateMoveAccuracy, classifyMove, getPlayerWinChance } from './analysis';
+import { isKnownBookPosition, getBookOpening } from './openingBook';
 import { GameAnalysis, MoveAnalysis, EngineEvalResult, QualitySummary } from '../types/chess';
 
 /** Wird geworfen, wenn eine laufende Analyse über shouldCancel abgebrochen wurde. */
@@ -58,12 +59,29 @@ export async function analyzePgnGame(
     previousEval = await electronAPI.engine.evaluateFen(rawMoves[0].fenBefore, depth);
   }
 
+  let outOfBook = false;
+
   for (let i = 0; i < rawMoves.length; i++) {
     if (shouldCancel?.()) {
       throw new AnalysisCancelledError();
     }
     const m = rawMoves[i];
     onProgress?.(i + 1, rawMoves.length);
+
+    // Buch-Erkennung: Solange die Partie in einer bekannten ECO-Linie bleibt,
+    // gilt jeder Zug als Buchzug. Sobald eine Stellung unbekannt ist, wird
+    // dauerhaft normal klassifiziert (Latch — keine Rueckkehr ins Buch).
+    let isBookMove = false;
+    let bookName: string | null = null;
+    if (!outOfBook) {
+      if (isKnownBookPosition(m.fenBefore) && isKnownBookPosition(m.fenAfter)) {
+        isBookMove = true;
+        const op = getBookOpening(m.fenAfter);
+        if (op) bookName = op.eco === 'REP' ? op.name : `${op.eco} – ${op.name}`;
+      } else {
+        outOfBook = true;
+      }
+    }
 
     let currentEval: EngineEvalResult;
     if (electronAPI) {
@@ -85,6 +103,8 @@ export async function analyzePgnGame(
       evalAfter: currentEval,
       isPlayedMoveBest: isBest,
       plyNumber: m.ply,
+      isBookMove,
+      bookName,
     });
 
     // Tally summary
