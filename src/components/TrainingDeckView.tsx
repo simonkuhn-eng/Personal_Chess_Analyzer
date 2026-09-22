@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Chess, Square } from 'chess.js';
 import { AlertCircle, CheckCircle2, Eye, Lightbulb, Play, RotateCcw, Shuffle, Target, Undo2 } from 'lucide-react';
 import { Chessboard } from './Chessboard';
@@ -78,6 +78,12 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
   const [boardFen, setBoardFen] = useState(START_FEN);
   const [contextMove, setContextMove] = useState<{ from: string; to: string } | null>(null);
 
+  // Nach Loesung: 1s Erfolgsmarkierung halten, bevor die naechste Karte kommt.
+  // solvedHoldRef blockiert den Queue-Effekt, der geloeste Karten sonst sofort
+  // weiterschaltet; advanceTimerRef loest den Wechsel nach der Pause aus.
+  const solvedHoldRef = useRef(false);
+  const advanceTimerRef = useRef<number | undefined>(undefined);
+
   const availableCards = useMemo(() => cards.filter((card) => !solvedKeys.has(card.key)), [cards, solvedKeys]);
   const currentCard = cards.find((card) => card.key === currentKey) || null;
 
@@ -130,7 +136,8 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
       return [...validQueue, ...shuffle(missing)];
     });
     if (!currentKey || solvedKeys.has(currentKey) || !availableKeys.includes(currentKey)) {
-      setCurrentKey(null);
+      // Haltephase nach richtiger Loesung: Karte bleibt 1s gruen stehen
+      if (!solvedHoldRef.current) setCurrentKey(null);
     }
   }, [availableCards, currentKey, solvedKeys]);
 
@@ -145,6 +152,12 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
     }
   }, [currentKey, queue]);
 
+  useEffect(() => {
+    return () => {
+      if (advanceTimerRef.current !== undefined) window.clearTimeout(advanceTimerRef.current);
+    };
+  }, []);
+
   const persistSolved = (nextSolved: Set<string>) => {
     setSolvedKeys(nextSolved);
     localStorage.setItem(SOLVED_STORAGE_KEY, JSON.stringify([...nextSolved]));
@@ -152,6 +165,11 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
 
   const advance = (requeueCurrent: boolean) => {
     if (!currentCard) return;
+    solvedHoldRef.current = false;
+    if (advanceTimerRef.current !== undefined) {
+      window.clearTimeout(advanceTimerRef.current);
+      advanceTimerRef.current = undefined;
+    }
     const nextQueue = requeueCurrent ? shuffle([...queue, currentCard.key]) : queue;
     setQueue(nextQueue);
     setCurrentKey(null);
@@ -173,6 +191,13 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
       persistSolved(nextSolved);
       setFeedback('correct');
       sounds.playSuccess();
+      solvedHoldRef.current = true;
+      // 1s gruen halten, dann automatisch zur naechsten Karte
+      if (advanceTimerRef.current !== undefined) window.clearTimeout(advanceTimerRef.current);
+      advanceTimerRef.current = window.setTimeout(() => {
+        advanceTimerRef.current = undefined;
+        advance(false);
+      }, 1000);
     } else {
       setFeedback('wrong');
       setRevealed(true); // Automatically show solution on wrong move
@@ -232,7 +257,11 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
   // Während der Wiedergabe zeigt das Brett die Widerlegungslinie statt der Ausgangsstellung
   const showPlayback = feedback === 'wrong' && playback.active;
   const displayFen = showPlayback ? playback.fen : boardFen;
-  const displayLastMove = showPlayback ? playback.lastMove : (lastAttempt || contextMove);
+  const displayLastBase = showPlayback ? playback.lastMove : (lastAttempt || contextMove);
+  // Gruene Erfolgsmarkierung (Badge + grüner Pfeil) auf dem geloesten Zug
+  const displayLastMove = feedback === 'correct' && lastAttempt
+    ? { ...lastAttempt, quality: 'best' as const }
+    : displayLastBase;
 
   return (
     <div className="training-deck-view">

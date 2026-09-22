@@ -184,7 +184,11 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
   // Während der Wiedergabe zeigt das Brett die Widerlegungslinie statt der Ausgangsstellung
   const showPlayback = userSuccess === false && playback.active;
   const displayFen = showPlayback ? playback.fen : boardFen;
-  const displayLastMove = showPlayback ? playback.lastMove : lastTrainingMove;
+  const displayLastMove = showPlayback
+    ? playback.lastMove
+    : userSuccess === true && lastTrainingMove
+      ? { ...lastTrainingMove, quality: 'best' as const }
+      : lastTrainingMove;
 
   const bestArrow =
     revealed || userSuccess
