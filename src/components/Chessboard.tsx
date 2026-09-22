@@ -269,6 +269,16 @@ export const Chessboard: React.FC<ChessboardProps> = ({
           const pieceKey = piece ? `${piece.color}${piece.type.toUpperCase()}` : null;
           const pieceImg = pieceKey ? PIECE_IMAGES[pieceKey] : null;
 
+          // Schlagsignal: weicher Schatten um die Figur-Kontur (kein Ring-Div,
+          // das die Figur optisch verdraengt).
+          const captureGlow = isLegalCapture
+            ? 'drop-shadow(0 0 4px rgba(201, 49, 18, 0.55)) drop-shadow(0 0 12px rgba(201, 49, 18, 0.4))'
+            : null;
+          const baseGlow = pieceImg
+            ? 'drop-shadow(0 2px 4px rgba(0, 0, 0, 0.25))'
+            : null;
+          const pieceFilter = [baseGlow, captureGlow].filter(Boolean).join(' ') || undefined;
+
           const isCastleRookArriving = Boolean(castleRookMove && castleRookMove.to === square);
           const isArrivingPiece = Boolean(pieceImg && lastMove && (lastMove.to === square || isCastleRookArriving));
           const animSource = isCastleRookArriving && castleRookMove
@@ -322,12 +332,11 @@ export const Chessboard: React.FC<ChessboardProps> = ({
                   draggable={interactive}
                   onDragStart={(event) => handlePieceDragStart(event, square)}
                   onDragEnd={() => setDraggedSquare(null)}
-                  style={animationStyle}
+                  style={pieceFilter ? { ...animationStyle, filter: pieceFilter } : animationStyle}
                 />
               )}
 
               {isLegalTarget && !isLegalCapture && <div className="legal-move-dot" />}
-              {isLegalCapture && <div className="legal-capture-ring" />}
 
               {qualityInfo && (
                 <div

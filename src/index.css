@@ -565,12 +565,7 @@ select {
 }
 
 .legal-capture-ring {
-  width: 84%;
-  aspect-ratio: 1 / 1;
-  border-radius: 50%;
-  border: 4px solid var(--marker-color);
-  pointer-events: none;
-  animation: marker-pop 150ms cubic-bezier(0.25, 0.9, 0.35, 1.15) both;
+  display: none;
 }
 
 @keyframes marker-pop {
@@ -591,7 +586,7 @@ select {
   pointer-events: auto;
   cursor: grab;
   filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.25));
-  transition: transform 160ms cubic-bezier(0.3, 0.7, 0.4, 1);
+  transition: transform 120ms ease, filter 200ms ease;
 }
 
 .piece-svg:active {
