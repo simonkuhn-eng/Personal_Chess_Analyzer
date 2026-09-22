@@ -45,7 +45,11 @@
   --sq-light: #c99a62;
   --sq-dark: #895535;
   --sq-highlight: rgba(247, 247, 105, 0.45);
-  --sq-selected: rgba(20, 130, 230, 0.5);
+  /* Auswahl: warmer, dezenter Ton + duenner Inset-Ring (statt opakem Blau) */
+  --sq-selected: rgba(255, 238, 180, 0.22);
+  --sq-selected-ring: rgba(255, 246, 214, 0.75);
+  /* Zugmarker (Punkte/Ringe) */
+  --marker-color: rgba(18, 12, 6, 0.17);
 
   /* Elevation */
   --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.28);
@@ -481,6 +485,8 @@ select {
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  /* Weiche Uebergaenge, wenn Highlight/Auswahl ein-/ausgeblendet wird */
+  transition: background-color 170ms ease, box-shadow 170ms ease;
 }
 
 .board-square.light {
@@ -499,6 +505,12 @@ select {
 
 .board-square.selected {
   background-color: var(--sq-selected) !important;
+  box-shadow: inset 0 0 0 3px var(--sq-selected-ring);
+}
+
+/* Leichtes Anheben der ausgewaehlten Figur */
+.board-square.selected .piece-svg {
+  transform: scale(1.05);
 }
 
 .board-square.in-check {
@@ -542,21 +554,34 @@ select {
   color: #ebecd0;
 }
 
-/* Legal Move Marker */
+/* Legal Move Marker — dezent, mit sanftem Pop-in */
 .legal-move-dot {
   width: 24%;
   aspect-ratio: 1 / 1;
-  background: rgba(0, 0, 0, 0.22);
+  background: var(--marker-color);
   border-radius: 50%;
   pointer-events: none;
+  animation: marker-pop 150ms cubic-bezier(0.25, 0.9, 0.35, 1.15) both;
 }
 
 .legal-capture-ring {
-  width: 80%;
+  width: 84%;
   aspect-ratio: 1 / 1;
   border-radius: 50%;
-  border: 4px solid rgba(0, 0, 0, 0.22);
+  border: 4px solid var(--marker-color);
   pointer-events: none;
+  animation: marker-pop 150ms cubic-bezier(0.25, 0.9, 0.35, 1.15) both;
+}
+
+@keyframes marker-pop {
+  from {
+    transform: scale(0.55);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
 }
 
 /* Piece */
@@ -566,33 +591,43 @@ select {
   pointer-events: auto;
   cursor: grab;
   filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.25));
-  transition: transform 0.1s ease;
+  transition: transform 160ms cubic-bezier(0.3, 0.7, 0.4, 1);
 }
 
 .piece-svg:active {
   cursor: grabbing;
 }
 
+/* Figur waehrend des Draggens abdunkeln (chess.com-Stil) */
+.piece-svg.piece-dragging {
+  opacity: 0.4;
+}
+
 .piece-arriving {
-  animation: piece-arrive 220ms cubic-bezier(0.22, 0.8, 0.32, 1) both;
+  animation: piece-arrive 260ms cubic-bezier(0.2, 0.85, 0.3, 1) both;
+  will-change: transform;
 }
 
 @keyframes piece-arrive {
   from {
-    opacity: 0.72;
     transform: translate(
       calc(var(--piece-dx) * 111.111%),
       calc(var(--piece-dy) * 111.111%)
-    ) scale(0.97);
+    );
   }
   to {
-    opacity: 1;
-    transform: translate(0, 0) scale(1);
+    transform: translate(0, 0);
   }
 }
 
 .board-square:hover .piece-svg {
   transform: scale(1.04);
+}
+
+/* Nicht-interaktive Boards (Review/Analyse-Navigation): neutrale Cursor */
+.non-interactive .board-square,
+.non-interactive .piece-svg {
+  cursor: default;
 }
 
 /* Move Quality Badge on square */

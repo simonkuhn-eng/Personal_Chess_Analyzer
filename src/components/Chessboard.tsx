@@ -68,16 +68,19 @@ export const Chessboard: React.FC<ChessboardProps> = ({
     try { return new Chess(fen); } catch { return new Chess(); }
   }, [fen]);
 
-  const legalMovesForSelected = useMemo(() => {
-    if (!selectedSquare || !interactive) return [];
-    try { return chess.moves({ square: selectedSquare, verbose: true }); } catch { return []; }
-  }, [chess, selectedSquare, interactive]);
+  // Hinweise auch WAHREND des Draggens zeigen (nicht erst nach Drop)
+  const activeSquare = selectedSquare || draggedSquare;
+
+  const legalMovesForActive = useMemo(() => {
+    if (!activeSquare || !interactive) return [];
+    try { return chess.moves({ square: activeSquare, verbose: true }); } catch { return []; }
+  }, [chess, activeSquare, interactive]);
 
   const legalSquaresMap = useMemo(() => {
     const map = new Map<string, Move>();
-    for (const m of legalMovesForSelected) map.set(m.to, m);
+    for (const m of legalMovesForActive) map.set(m.to, m);
     return map;
-  }, [legalMovesForSelected]);
+  }, [legalMovesForActive]);
 
   const inCheckSquare = useMemo(() => {
     if (!chess.inCheck()) return null;
@@ -114,6 +117,12 @@ export const Chessboard: React.FC<ChessboardProps> = ({
     if (!interactive || !onMove) return;
 
     sounds.unlock();
+
+    // Erneuter Klick auf dieselbe Figur hebt die Auswahl auf
+    if (selectedSquare === square) {
+      setSelectedSquare(null);
+      return;
+    }
 
     if (selectedSquare) {
       const move = legalSquaresMap.get(square);
@@ -219,6 +228,21 @@ export const Chessboard: React.FC<ChessboardProps> = ({
     };
   };
 
+  // Rochade: Der König ist der EINZIGE Stein, der 2 Felder weit ziehen darf.
+  // Der Turm gleitet dann mit — ohne das wurde er bei der Rochade teleportiert.
+  const castleRookMove = useMemo(() => {
+    if (!lastMove) return null;
+    const fileFrom = lastMove.from.charCodeAt(0);
+    const fileTo = lastMove.to.charCodeAt(0);
+    if (Math.abs(fileFrom - fileTo) !== 2) return null;
+    const king = chess.get(lastMove.to as Square);
+    if (!king || king.type !== 'k') return null;
+    const rank = lastMove.to[1];
+    return fileTo > fileFrom
+      ? { from: `h${rank}`, to: `f${rank}` }
+      : { from: `a${rank}`, to: `d${rank}` };
+  }, [lastMove, chess]);
+
   const ranks = isFlipped ? [1, 2, 3, 4, 5, 6, 7, 8] : [8, 7, 6, 5, 4, 3, 2, 1];
   const files = isFlipped
     ? ['h', 'g', 'f', 'e', 'd', 'c', 'b', 'a']
@@ -229,7 +253,7 @@ export const Chessboard: React.FC<ChessboardProps> = ({
     : {};
 
   return (
-    <div className="board-container" style={boardStyle}>
+    <div className={`board-container${interactive ? '' : ' non-interactive'}`} style={boardStyle}>
       {ranks.map((rank, rIdx) =>
         files.map((file, fIdx) => {
           const square = `${file}${rank}` as Square;
@@ -244,9 +268,16 @@ export const Chessboard: React.FC<ChessboardProps> = ({
 
           const pieceKey = piece ? `${piece.color}${piece.type.toUpperCase()}` : null;
           const pieceImg = pieceKey ? PIECE_IMAGES[pieceKey] : null;
-          const isArrivingPiece = Boolean(pieceImg && lastMove && lastMove.to === square);
-          const sourceFile = lastMove ? lastMove.from.charCodeAt(0) - 'a'.charCodeAt(0) : 0;
-          const sourceRank = lastMove ? parseInt(lastMove.from[1], 10) - 1 : 0;
+
+          const isCastleRookArriving = Boolean(castleRookMove && castleRookMove.to === square);
+          const isArrivingPiece = Boolean(pieceImg && lastMove && (lastMove.to === square || isCastleRookArriving));
+          const animSource = isCastleRookArriving && castleRookMove
+            ? castleRookMove.from
+            : lastMove
+              ? lastMove.from
+              : square;
+          const sourceFile = animSource.charCodeAt(0) - 'a'.charCodeAt(0);
+          const sourceRank = parseInt(animSource[1], 10) - 1;
           const destinationFile = square.charCodeAt(0) - 'a'.charCodeAt(0);
           const destinationRank = rank - 1;
           const sourceColumn = isFlipped ? 7 - sourceFile : sourceFile;
@@ -259,6 +290,12 @@ export const Chessboard: React.FC<ChessboardProps> = ({
                 '--piece-dy': sourceRow - destinationRow,
               } as React.CSSProperties)
             : undefined;
+
+          // Wechselnder Key fuer die ziehende Figur: erzwingt ein Remount und
+          // damit zuverlaessig die Slide-Animation — auch bei Rueckschlaegen
+          // auf dasselbe Feld (z. B. Sxc6 gefolgt von Lxc6), wo die CSS-Klasse
+          // sonst bestehen bliebe und die Figur teleportieren wuerde.
+          const pieceKeyProp = isArrivingPiece ? `${square}-from-${animSource}` : square;
 
           const isLastDst = lastMove && lastMove.to === square;
           const qualityInfo = isLastDst && lastMove.quality ? QUALITY_ICONS[lastMove.quality] : null;
@@ -278,9 +315,10 @@ export const Chessboard: React.FC<ChessboardProps> = ({
 
               {pieceImg && (
                 <img
+                  key={pieceKeyProp}
                   src={pieceImg}
                   alt={pieceKey || ''}
-                  className={`piece-svg${isArrivingPiece ? ' piece-arriving' : ''}`}
+                  className={`piece-svg${isArrivingPiece ? ' piece-arriving' : ''}${draggedSquare === square ? ' piece-dragging' : ''}`}
                   draggable={interactive}
                   onDragStart={(event) => handlePieceDragStart(event, square)}
                   onDragEnd={() => setDraggedSquare(null)}
