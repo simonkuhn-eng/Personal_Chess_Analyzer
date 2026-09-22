@@ -163,15 +163,16 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
     localStorage.setItem(SOLVED_STORAGE_KEY, JSON.stringify([...nextSolved]));
   };
 
-  const advance = (requeueCurrent: boolean) => {
+  // Weiter zur naechsten Karte. Fehlgeschlagene Karten bleiben ungelöst und
+  // landen automatisch am Ende des Stapels (Rebuild-Effekt) — kommen also
+  // zuletzt wieder. Gelöste Karten scheiden aus.
+  const advance = () => {
     if (!currentCard) return;
     solvedHoldRef.current = false;
     if (advanceTimerRef.current !== undefined) {
       window.clearTimeout(advanceTimerRef.current);
       advanceTimerRef.current = undefined;
     }
-    const nextQueue = requeueCurrent ? shuffle([...queue, currentCard.key]) : queue;
-    setQueue(nextQueue);
     setCurrentKey(null);
     setFeedback(null);
     setRevealed(false);
@@ -196,7 +197,7 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
       if (advanceTimerRef.current !== undefined) window.clearTimeout(advanceTimerRef.current);
       advanceTimerRef.current = window.setTimeout(() => {
         advanceTimerRef.current = undefined;
-        advance(false);
+        advance();
       }, 1000);
     } else {
       setFeedback('wrong');
@@ -355,9 +356,8 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
             <button className="btn-secondary" onClick={() => setRevealed((visible) => !visible)} disabled={feedback !== null}>
               <Eye size={16} /> {revealed ? 'Lösung ausblenden' : 'Lösung zeigen'}
             </button>
-            {feedback === 'wrong' && <button className="btn-secondary" onClick={() => advance(true)}>Später erneut</button>}
-            {feedback === 'wrong' && <button className="btn-primary" onClick={() => advance(true)}>Nächste Karte</button>}
-            {feedback === 'correct' && <button className="btn-primary" onClick={() => advance(false)}>Nächste Karte</button>}
+            {feedback === 'wrong' && <button className="btn-primary" onClick={advance}>Nächste Karte</button>}
+            {feedback === 'correct' && <button className="btn-primary" onClick={advance}>Nächste Karte</button>}
           </div>
         </aside>
       </div>
