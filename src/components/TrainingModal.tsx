@@ -130,6 +130,15 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
 
     // Check if played move matches best move or if it's the exact same target
     if (playedUci === bestUci || (move.from === bestUci.substring(0, 2) && move.to === bestUci.substring(2, 4))) {
+      // Zug real ausfuehren: Figur zieht/schlaegt mit Slide-Animation, statt
+      // nur einen Pfeil zu zeigen.
+      try {
+        const played = new Chess(currentPuzzle.fenBefore);
+        played.move({ from: move.from, to: move.to, promotion: move.promotion || 'q' });
+        setBoardFen(played.fen());
+      } catch {
+        /* Fallback: Stellung bleibt, Pfeil-Markierung reicht */
+      }
       setUserSuccess(true);
       sounds.playSuccess();
       confetti({

@@ -187,6 +187,16 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
     const correct = playedUci === bestUci || (move.from === bestUci.substring(0, 2) && move.to === bestUci.substring(2, 4));
     setLastAttempt({ from: move.from, to: move.to });
     if (correct) {
+      // Zug real auf dem Brett ausfuehren: Figur zieht/schlaegt mit der
+      // gewoehnlichen Slide-Animation (lastAttempt + neues FEN), statt nur
+      // einen Pfeil zu zeigen.
+      try {
+        const played = new Chess(currentCard.move.fenBefore);
+        played.move({ from: move.from, to: move.to, promotion: move.promotion || 'q' });
+        setBoardFen(played.fen());
+      } catch {
+        /* Fallback: Stellung bleibt, Pfeil-Markierung reicht */
+      }
       const nextSolved = new Set(solvedKeys);
       nextSolved.add(currentCard.key);
       persistSolved(nextSolved);
