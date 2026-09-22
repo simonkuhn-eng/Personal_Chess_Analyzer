@@ -5,6 +5,7 @@ import { GameAnalysis, MoveAnalysis } from '../types/chess';
 import { formatEval } from '../utils/analysis';
 import { Chessboard } from './Chessboard';
 import { sounds } from '../utils/sound';
+import { explainWrongMove, MoveExplanation } from '../utils/moveExplanation';
 import { CheckCircle2, AlertCircle, Eye, ArrowRight, X, Lightbulb, Waypoints } from 'lucide-react';
 
 interface TrainingModalProps {
@@ -35,6 +36,8 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
   const [lastTrainingMove, setLastTrainingMove] = useState<{ from: string; to: string } | null>(null);
   const [hintVisible, setHintVisible] = useState(false);
   const [playedArrowVisible, setPlayedArrowVisible] = useState(false);
+  const [explanation, setExplanation] = useState<MoveExplanation | null>(null);
+  const [explanationLoading, setExplanationLoading] = useState(false);
   const [boardFen, setBoardFen] = useState<string>(
     mistakePuzzles[0]?.fenBefore || 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'
   );
@@ -51,6 +54,8 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
     setLastTrainingMove(null);
     setHintVisible(false);
     setPlayedArrowVisible(false);
+    setExplanation(null);
+    setExplanationLoading(false);
     setBoardFen(previousMove?.fenBefore || currentPuzzle.fenBefore);
 
     if (previousMove) {
@@ -115,6 +120,18 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
     } else {
       setUserSuccess(false);
       sounds.playBlunder();
+      // Erklärung per Stockfish nachschieben: warum ist der Versuch schlecht,
+      // warum ist der Erwartungszug besser?
+      setExplanation(null);
+      setExplanationLoading(true);
+      void explainWrongMove(
+        currentPuzzle.fenBefore,
+        playedUci,
+        bestUci,
+        currentPuzzle.evalBefore
+      )
+        .then((result) => setExplanation(result))
+        .finally(() => setExplanationLoading(false));
     }
     setLastTrainingMove({ from: move.from, to: move.to });
   };
@@ -125,6 +142,8 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
       setCurrentIndex(nextIdx);
       setUserSuccess(null);
       setRevealed(false);
+      setExplanation(null);
+      setExplanationLoading(false);
     } else {
       onClose();
     }
@@ -251,6 +270,30 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
               >
                 <AlertCircle size={22} />
                 <span>Nicht ganz optimal. Probiere eine andere Idee oder lass dir die Lösung zeigen!</span>
+              </div>
+            )}
+
+            {userSuccess === false && (
+              <div className="training-explanation">
+                {explanationLoading && !explanation && <div className="te-loading">Engine analysiert deinen Versuch …</div>}
+                {explanation && (
+                  <>
+                    <div className="te-title">Warum ist {explanation.playedSan} ein Fehler?</div>
+                    <ul className="te-list te-wrong">
+                      {explanation.wrongReasons.map((reason, i) => <li key={i}>{reason}</li>)}
+                    </ul>
+                    <div className="te-title te-best-title">Warum ist {explanation.bestSan} besser?</div>
+                    <ul className="te-list te-best">
+                      {explanation.bestReasons.map((reason, i) => <li key={i}>{reason}</li>)}
+                    </ul>
+                    {explanation.bestLineSan.length > 0 && (
+                      <div className="te-line"><span>Beste Fortsetzung</span> {explanation.bestLineSan.join(' ')}</div>
+                    )}
+                  </>
+                )}
+                {!explanationLoading && !explanation && (
+                  <div className="te-loading">Erklärung nicht verfügbar — Engine im Hintergrund nicht erreichbar.</div>
+                )}
               </div>
             )}
 

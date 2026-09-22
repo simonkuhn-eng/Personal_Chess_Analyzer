@@ -1214,6 +1214,79 @@ select {
 .training-feedback.success { color: var(--chess-green); background: var(--chess-green-soft); border: 1px solid rgba(129, 182, 76, 0.4); }
 .training-feedback.failure { color: #ff7b78; background: rgba(202, 52, 49, 0.13); border: 1px solid var(--color-blunder); }
 
+/* Stockfish-Erklaerung nach Fehlversuch (Fehlerkarten + Trainings-Modal) */
+.training-explanation {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  animation: te-fade 0.25s ease;
+}
+
+@keyframes te-fade {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.te-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  font-style: italic;
+}
+
+.te-spinner { animation: spin 1.1s linear infinite; }
+
+.te-title {
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #ff7b78;
+}
+
+.te-title.te-best-title { color: var(--chess-green); }
+
+.te-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.te-list.te-wrong li { color: #e8c7c5; }
+.te-list.te-wrong li::marker { color: var(--color-blunder); }
+.te-list.te-best li { color: #d8ecc4; }
+.te-list.te-best li::marker { color: var(--chess-green); }
+
+.te-line {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.78rem;
+  color: var(--text-white);
+  background: rgba(0, 0, 0, 0.25);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.te-line span {
+  display: block;
+  font-family: var(--font-main);
+  font-size: 0.66rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin-bottom: 3px;
+  color: var(--text-muted);
+}
+
 .training-deck-actions { display: flex; flex-direction: column; gap: 9px; }
 .training-deck-actions button { width: 100%; }
 

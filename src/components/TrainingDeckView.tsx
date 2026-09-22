@@ -6,6 +6,8 @@ import { GameAnalysis, MoveAnalysis } from '../types/chess';
 import { formatEval } from '../utils/analysis';
 import { sounds } from '../utils/sound';
 
+import { explainWrongMove, MoveExplanation } from '../utils/moveExplanation';
+
 interface TrainingDeckViewProps {
   games: GameAnalysis[];
   targetPlayer: string;
@@ -69,6 +71,8 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
   const [revealed, setRevealed] = useState(false);
   const [hintVisible, setHintVisible] = useState(false);
   const [lastAttempt, setLastAttempt] = useState<{ from: string; to: string } | null>(null);
+  const [explanation, setExplanation] = useState<MoveExplanation | null>(null);
+  const [explanationLoading, setExplanationLoading] = useState(false);
   const [boardFen, setBoardFen] = useState(START_FEN);
   const [contextMove, setContextMove] = useState<{ from: string; to: string } | null>(null);
 
@@ -83,6 +87,8 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
 
     setLastAttempt(null);
     setContextMove(null);
+    setExplanation(null);
+    setExplanationLoading(false);
     setBoardFen(previousMove?.fenBefore || currentCard.move.fenBefore);
 
     if (previousMove) {
@@ -152,6 +158,18 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
       setFeedback('wrong');
       setRevealed(true); // Automatically show solution on wrong move
       sounds.playBlunder();
+      // Erklärung per Stockfish nachschieben: warum ist der Versuch schlecht,
+      // warum ist der Erwartungszug besser?
+      setExplanation(null);
+      setExplanationLoading(true);
+      void explainWrongMove(
+        currentCard.move.fenBefore,
+        playedUci,
+        bestUci,
+        currentCard.move.evalBefore
+      )
+        .then((result) => setExplanation(result))
+        .finally(() => setExplanationLoading(false));
     }
   };
 
@@ -232,6 +250,30 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
 
           {feedback === 'correct' && <div className="training-feedback success"><CheckCircle2 size={20} /> Richtig. Diese Karte wurde als gelöst markiert.</div>}
           {feedback === 'wrong' && <div className="training-feedback failure"><AlertCircle size={20} /> Noch nicht. Die Karte bleibt im Stapel und kommt später wieder.</div>}
+
+          {feedback === 'wrong' && (
+            <div className="training-explanation">
+              {explanationLoading && !explanation && <div className="te-loading"><Shuffle size={14} className="te-spinner" /> Engine analysiert deinen Versuch …</div>}
+              {explanation && (
+                <>
+                  <div className="te-title">Warum ist {explanation.playedSan} ein Fehler?</div>
+                  <ul className="te-list te-wrong">
+                    {explanation.wrongReasons.map((reason, i) => <li key={i}>{reason}</li>)}
+                  </ul>
+                  <div className="te-title te-best-title">Warum ist {explanation.bestSan} besser?</div>
+                  <ul className="te-list te-best">
+                    {explanation.bestReasons.map((reason, i) => <li key={i}>{reason}</li>)}
+                  </ul>
+                  {explanation.bestLineSan.length > 0 && (
+                    <div className="te-line"><span>Beste Fortsetzung</span> {explanation.bestLineSan.join(' ')}</div>
+                  )}
+                </>
+              )}
+              {!explanationLoading && !explanation && (
+                <div className="te-loading">Erklärung nicht verfügbar — Engine im Hintergrund nicht erreichbar.</div>
+              )}
+            </div>
+          )}
 
           <div className="training-deck-actions">
             <button className="btn-secondary" onClick={() => setHintVisible(true)} disabled={hintVisible || feedback !== null}>
