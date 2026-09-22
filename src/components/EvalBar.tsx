@@ -54,11 +54,14 @@ export const EvalBar: React.FC<EvalBarProps> = ({ scoreCp, mate, isFlipped = fal
         }}
       />
 
-      {/* Score indicator badge */}
+      {/* Score indicator badge — sitzt immer auf der Flaeche der fuehrenden
+          Seite, daher muss der Text kontraer zu DIESER Flaeche sein. Die
+         Spiegelung dreht nur die Position (oben/unten), nicht die Farbe:
+          fuehrt Weiss -> Badge auf weisser Flaeche -> dunkler Text. */}
       <div
         className={`eval-badge ${isWhiteWinning !== isFlipped ? 'bottom' : 'top'}`}
         style={{
-          color: isWhiteWinning !== isFlipped ? '#161512' : '#ffffff',
+          color: isWhiteWinning ? '#161512' : '#ffffff',
         }}
       >
         {evalText}
