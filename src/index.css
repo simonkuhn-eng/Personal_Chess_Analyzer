@@ -1287,6 +1287,27 @@ select {
   color: var(--text-muted);
 }
 
+.te-playback-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.te-playback-btn {
+  padding: 7px 12px;
+  font-size: 0.76rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.te-playback-note {
+  font-size: 0.72rem;
+  font-style: italic;
+  color: var(--text-muted);
+}
+
 .training-deck-actions { display: flex; flex-direction: column; gap: 9px; }
 .training-deck-actions button { width: 100%; }
 

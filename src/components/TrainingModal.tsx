@@ -6,7 +6,8 @@ import { formatEval } from '../utils/analysis';
 import { Chessboard } from './Chessboard';
 import { sounds } from '../utils/sound';
 import { explainWrongMove, MoveExplanation } from '../utils/moveExplanation';
-import { CheckCircle2, AlertCircle, Eye, ArrowRight, X, Lightbulb, Waypoints } from 'lucide-react';
+import { CheckCircle2, AlertCircle, Eye, ArrowRight, X, Lightbulb, Play, RotateCcw, Undo2, Waypoints } from 'lucide-react';
+import { useLinePlayback } from '../hooks/useLinePlayback';
 
 interface TrainingModalProps {
   game: GameAnalysis;
@@ -38,6 +39,7 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
   const [playedArrowVisible, setPlayedArrowVisible] = useState(false);
   const [explanation, setExplanation] = useState<MoveExplanation | null>(null);
   const [explanationLoading, setExplanationLoading] = useState(false);
+  const [lastWrongUci, setLastWrongUci] = useState<string | null>(null);
   const [boardFen, setBoardFen] = useState<string>(
     mistakePuzzles[0]?.fenBefore || 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'
   );
@@ -46,6 +48,23 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
 
   const currentPuzzleIndex = currentPuzzle ? game.moves.findIndex((move) => move.ply === currentPuzzle.ply) : -1;
   const previousMove = currentPuzzleIndex > 0 ? game.moves[currentPuzzleIndex - 1] : undefined;
+
+  // Wiedergabe des Fehlversuchs + Widerlegung auf dem Brett
+  const PLAYBACK_START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+  const playbackFenStart = currentPuzzle?.fenBefore || PLAYBACK_START_FEN;
+  const playbackLine = useMemo(
+    () => (explanation && lastWrongUci ? [lastWrongUci, ...explanation.refutationLineUci] : []),
+    [explanation, lastWrongUci]
+  );
+  const playback = useLinePlayback(playbackFenStart, playbackLine, 1000);
+
+  // Automatisch abspielen, sobald die Erklärung (mit Widerlegungslinie) da ist
+  useEffect(() => {
+    if (!explanation || explanation.refutationLineUci.length === 0 || !lastWrongUci) return;
+    if (playback.playing || playback.finished) return;
+    const timer = window.setTimeout(() => playback.start(), 900);
+    return () => window.clearTimeout(timer);
+  }, [explanation, lastWrongUci, playback.playing, playback.finished, playback.start]);
 
   useEffect(() => {
     if (!currentPuzzle) return;
@@ -56,6 +75,7 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
     setPlayedArrowVisible(false);
     setExplanation(null);
     setExplanationLoading(false);
+    setLastWrongUci(null);
     setBoardFen(previousMove?.fenBefore || currentPuzzle.fenBefore);
 
     if (previousMove) {
@@ -120,6 +140,7 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
     } else {
       setUserSuccess(false);
       sounds.playBlunder();
+      setLastWrongUci(playedUci);
       // Erklärung per Stockfish nachschieben: warum ist der Versuch schlecht,
       // warum ist der Erwartungszug besser?
       setExplanation(null);
@@ -144,6 +165,7 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
       setRevealed(false);
       setExplanation(null);
       setExplanationLoading(false);
+      setLastWrongUci(null);
     } else {
       onClose();
     }
@@ -158,6 +180,11 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
   };
 
   const bestMoveFrom = currentPuzzle.evalBefore.bestMoveUci.substring(0, 2);
+
+  // Während der Wiedergabe zeigt das Brett die Widerlegungslinie statt der Ausgangsstellung
+  const showPlayback = userSuccess === false && playback.active;
+  const displayFen = showPlayback ? playback.fen : boardFen;
+  const displayLastMove = showPlayback ? playback.lastMove : lastTrainingMove;
 
   const bestArrow =
     revealed || userSuccess
@@ -204,14 +231,14 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
         <div className="training-area">
           <div className="training-board">
             <Chessboard
-              fen={boardFen}
+              fen={displayFen}
               isFlipped={currentPuzzle.color === 'b'}
-              bestMoveArrow={bestArrow}
-              lastMove={lastTrainingMove}
-              hintSquare={hintVisible ? bestMoveFrom : null}
-              mistakeMoveArrow={playedArrowVisible ? { from: currentPuzzle.from, to: currentPuzzle.to } : null}
+              bestMoveArrow={showPlayback ? null : bestArrow}
+              lastMove={displayLastMove}
+              hintSquare={!showPlayback && hintVisible ? bestMoveFrom : null}
+              mistakeMoveArrow={!showPlayback && playedArrowVisible ? { from: currentPuzzle.from, to: currentPuzzle.to } : null}
               onMove={handleUserMove}
-              interactive={!userSuccess}
+              interactive={!userSuccess && !showPlayback}
             />
           </div>
         </div>
@@ -288,6 +315,25 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
                     </ul>
                     {explanation.bestLineSan.length > 0 && (
                       <div className="te-line"><span>Beste Fortsetzung</span> {explanation.bestLineSan.join(' ')}</div>
+                    )}
+                    {explanation.refutationLineUci.length > 0 && (
+                      <div className="te-playback-row">
+                        {!playback.playing && (
+                          <button className="btn-secondary te-playback-btn" onClick={playback.start}>
+                            {playback.finished ? <RotateCcw size={14} /> : <Play size={14} />}
+                            <span>{playback.finished ? 'Ablauf erneut zeigen' : `Ablauf zeigen (${1 + explanation.refutationLineUci.length} Halbzüge)`}</span>
+                          </button>
+                        )}
+                        {playback.active && (
+                          <button className="btn-secondary te-playback-btn" onClick={playback.reset}>
+                            <Undo2 size={14} />
+                            <span>Zurück zur Stellung</span>
+                          </button>
+                        )}
+                        <span className="te-playback-note">
+                          {playback.playing ? 'Ablauf läuft …' : playback.finished ? 'Endstellung nach deinem Versuch' : 'Dein Versuch + Widerlegung'}
+                        </span>
+                      </div>
                     )}
                   </>
                 )}

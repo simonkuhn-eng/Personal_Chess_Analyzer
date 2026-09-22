@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Chess, Square } from 'chess.js';
-import { AlertCircle, CheckCircle2, Eye, Lightbulb, RotateCcw, Shuffle, Target } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Eye, Lightbulb, Play, RotateCcw, Shuffle, Target, Undo2 } from 'lucide-react';
 import { Chessboard } from './Chessboard';
 import { GameAnalysis, MoveAnalysis } from '../types/chess';
 import { formatEval } from '../utils/analysis';
 import { sounds } from '../utils/sound';
+import { useLinePlayback } from '../hooks/useLinePlayback';
 
 import { explainWrongMove, MoveExplanation } from '../utils/moveExplanation';
 
@@ -73,11 +74,28 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
   const [lastAttempt, setLastAttempt] = useState<{ from: string; to: string } | null>(null);
   const [explanation, setExplanation] = useState<MoveExplanation | null>(null);
   const [explanationLoading, setExplanationLoading] = useState(false);
+  const [lastWrongUci, setLastWrongUci] = useState<string | null>(null);
   const [boardFen, setBoardFen] = useState(START_FEN);
   const [contextMove, setContextMove] = useState<{ from: string; to: string } | null>(null);
 
   const availableCards = useMemo(() => cards.filter((card) => !solvedKeys.has(card.key)), [cards, solvedKeys]);
   const currentCard = cards.find((card) => card.key === currentKey) || null;
+
+  // Wiedergabe des Fehlversuchs + Widerlegung auf dem Brett
+  const playbackFenStart = currentCard ? currentCard.move.fenBefore : START_FEN;
+  const playbackLine = useMemo(
+    () => (explanation && lastWrongUci ? [lastWrongUci, ...explanation.refutationLineUci] : []),
+    [explanation, lastWrongUci]
+  );
+  const playback = useLinePlayback(playbackFenStart, playbackLine, 1000);
+
+  // Automatisch abspielen, sobald die Erklärung (mit Widerlegungslinie) da ist
+  useEffect(() => {
+    if (!explanation || explanation.refutationLineUci.length === 0 || !lastWrongUci) return;
+    if (playback.playing || playback.finished) return;
+    const timer = window.setTimeout(() => playback.start(), 900);
+    return () => window.clearTimeout(timer);
+  }, [explanation, lastWrongUci, playback.playing, playback.finished, playback.start]);
 
   useEffect(() => {
     if (!currentCard) return;
@@ -89,6 +107,7 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
     setContextMove(null);
     setExplanation(null);
     setExplanationLoading(false);
+    setLastWrongUci(null);
     setBoardFen(previousMove?.fenBefore || currentCard.move.fenBefore);
 
     if (previousMove) {
@@ -158,6 +177,7 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
       setFeedback('wrong');
       setRevealed(true); // Automatically show solution on wrong move
       sounds.playBlunder();
+      setLastWrongUci(playedUci);
       // Erklärung per Stockfish nachschieben: warum ist der Versuch schlecht,
       // warum ist der Erwartungszug besser?
       setExplanation(null);
@@ -209,6 +229,11 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
   const playedArrow = revealed ? { from: move.from, to: move.to } : null;
   const moveNumber = Math.floor((move.ply - 1) / 2) + 1;
 
+  // Während der Wiedergabe zeigt das Brett die Widerlegungslinie statt der Ausgangsstellung
+  const showPlayback = feedback === 'wrong' && playback.active;
+  const displayFen = showPlayback ? playback.fen : boardFen;
+  const displayLastMove = showPlayback ? playback.lastMove : (lastAttempt || contextMove);
+
   return (
     <div className="training-deck-view">
       <div className="training-deck-header">
@@ -226,14 +251,14 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
             <span>{currentCard.game.white} vs. {currentCard.game.black}</span>
           </div>
           <Chessboard
-            fen={boardFen}
+            fen={displayFen}
             isFlipped={move.color === 'b'}
             onMove={handleMove}
-            interactive={feedback !== 'correct'}
-            hintSquare={hintVisible ? bestMoveFrom : null}
-            bestMoveArrow={bestArrow}
-            mistakeMoveArrow={playedArrow}
-            lastMove={lastAttempt || contextMove}
+            interactive={feedback !== 'correct' && !showPlayback}
+            hintSquare={!showPlayback && hintVisible ? bestMoveFrom : null}
+            bestMoveArrow={showPlayback ? null : bestArrow}
+            mistakeMoveArrow={showPlayback ? null : playedArrow}
+            lastMove={displayLastMove}
           />
         </div>
 
@@ -266,6 +291,25 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
                   </ul>
                   {explanation.bestLineSan.length > 0 && (
                     <div className="te-line"><span>Beste Fortsetzung</span> {explanation.bestLineSan.join(' ')}</div>
+                  )}
+                  {explanation.refutationLineUci.length > 0 && (
+                    <div className="te-playback-row">
+                      {!playback.playing && (
+                        <button className="btn-secondary te-playback-btn" onClick={playback.start}>
+                          {playback.finished ? <RotateCcw size={14} /> : <Play size={14} />}
+                          <span>{playback.finished ? 'Ablauf erneut zeigen' : `Ablauf zeigen (${1 + explanation.refutationLineUci.length} Halbzüge)`}</span>
+                        </button>
+                      )}
+                      {playback.active && (
+                        <button className="btn-secondary te-playback-btn" onClick={playback.reset}>
+                          <Undo2 size={14} />
+                          <span>Zurück zur Stellung</span>
+                        </button>
+                      )}
+                      <span className="te-playback-note">
+                        {playback.playing ? 'Ablauf läuft …' : playback.finished ? 'Endstellung nach deinem Versuch' : 'Dein Versuch + Widerlegung'}
+                      </span>
+                    </div>
                   )}
                 </>
               )}

@@ -25,6 +25,10 @@ export interface MoveExplanation {
   bestReasons: string[];
   /** Kurze Variante nach dem Erwartungszug (SAN, Gegner beginnt). */
   bestLineSan: string[];
+  /** Widerlegungs-Linie auf den Fehlversuch (UCI, max. 3 Halbzüge, Gegner beginnt) für die Brettabspielung. */
+  refutationLineUci: string[];
+  /** Dasselbe in SAN für die Textanzeige. */
+  refutationLineSan: string[];
 }
 
 const PIECE_VALUES: Record<string, number> = { p: 1, n: 3, b: 3, r: 5, q: 9 };
@@ -48,6 +52,26 @@ function sanFromUci(fen: string, uci: string): string {
   } catch {
     return uci;
   }
+}
+
+function pvToMoves(fen: string, pv: string[], maxPlies: number): { san: string; uci: string }[] {
+  const chess = new Chess(fen);
+  const moves: { san: string; uci: string }[] = [];
+  for (const uci of pv.slice(0, maxPlies)) {
+    if (!uci || uci.length < 4) break;
+    try {
+      const move = chess.move({
+        from: uci.substring(0, 2) as Square,
+        to: uci.substring(2, 4) as Square,
+        promotion: uci[4] as never,
+      });
+      if (!move) break;
+      moves.push({ san: move.san, uci });
+    } catch {
+      break;
+    }
+  }
+  return moves;
 }
 
 function pvToSans(fen: string, pv: string[], maxPlies: number): string[] {
@@ -162,6 +186,8 @@ export async function explainWrongMove(
       ],
       bestReasons: [`Die Engine empfiehlt ${bestSan} als stärksten Zug.`],
       bestLineSan: [],
+      refutationLineUci: [],
+      refutationLineSan: [],
     };
     cache.set(cacheKey, explanation);
     return explanation;
@@ -191,9 +217,12 @@ export async function explainWrongMove(
     }
   }
 
-  // Widerlegung: bester Gegenzug auf den Fehlversuch
+  // Widerlegung: bester Gegenzug auf den Fehlversuch + kurze Linie fürs Brett
   const refutationUci = evalWrong.bestMoveUci;
   const refutationSan = refutationUci && refutationUci.length >= 4 ? sanFromUci(fenAfterWrong, refutationUci) : null;
+  const refutationMoves = pvToMoves(fenAfterWrong, evalWrong.pv, 3);
+  const refutationLineUci = refutationMoves.map((m) => m.uci);
+  const refutationLineSan = refutationMoves.map((m) => m.san);
   if (refutationSan && evalWrong.pv.length > 0) {
     wrongReasons.push(`Der Gegner antwortet am stärksten mit ${refutationSan}.`);
   }
@@ -242,6 +271,8 @@ export async function explainWrongMove(
     wrongReasons,
     bestReasons,
     bestLineSan,
+    refutationLineUci,
+    refutationLineSan,
   };
 
   if (cache.size >= CACHE_MAX) {
