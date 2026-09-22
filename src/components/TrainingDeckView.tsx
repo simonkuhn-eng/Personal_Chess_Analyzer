@@ -51,7 +51,11 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
 
       return game.moves
         .filter((move) => move.color === playerColor)
-        .filter((move) => move.quality === 'blunder' || move.quality === 'mistake' || move.quality === 'miss' || (move.quality === 'inaccuracy' && move.winChanceDrop >= 5))
+        // Nur ernsthafte Fehler trainieren (Position deutlich verschlechtert):
+        // mistake (>= 15% Gewinnchancen-Verlust), blunder (>= 25%) und
+        // verpasste Gewinnchancen (miss, > 15%). Leichte Ungenauigkeiten
+        // (inaccuracy) flueten den Stapel nur — bewusst ausgeschlossen.
+        .filter((move) => move.quality === 'blunder' || move.quality === 'mistake' || move.quality === 'miss')
         // Karten ohne gültige Engine-Empfehlung sind nicht lösbar — rausfiltern.
         .filter((move) => (move.evalBefore.bestMoveUci || '').length >= 4)
         .map((move) => ({ key: `${game.id}:${move.ply}`, game, move }));
