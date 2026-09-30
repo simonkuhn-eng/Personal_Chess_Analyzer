@@ -2,40 +2,110 @@ import { spawn, ChildProcess } from 'child_process';
 import path from 'path';
 import fs from 'fs';
 import { app } from 'electron';
+import { Chess } from 'chess.js';
+import { LineAssembler, isValidFen } from './uci';
 
 export interface EvalOptions {
   depth?: number;
   multiPv?: number;
 }
 
+export type AnalysisStatus = 'complete' | 'partial' | 'unavailable';
+
 export interface EngineResult {
   scoreCp: number;
   mate?: number;
   bestMoveUci: string;
   pv: string[];
+  /** Angeforderte Tiefe (Kompatibilität zu bestehenden Aufrufern). */
   depth: number;
+  /** Tatsächlich per `info depth N` erreichte Tiefe dieser Suche. */
+  actualDepth: number;
+  /** Score-Qualität laut UCI (lowerbound/upperbound bei gestoppten Suchen). */
+  bound: 'exact' | 'lower' | 'upper';
+  /** complete = bestmove erhalten; partial = abgebrochen mit Teildaten; unavailable = keine Engine. */
+  status: AnalysisStatus;
 }
 
-export interface MultiPvResult {
+export interface MultiPvResult extends EngineResult {
   moves: { uci: string; scoreCp: number; mate?: number; pv: string[] }[];
-  bestMoveUci: string;
+}
+
+// ---------------------------------------------------------------------------
+// Grenzwerte (T02: harte Gesamtlaufzeit zusätzlich zur Output-Inaktivität)
+// ---------------------------------------------------------------------------
+const INIT_TIMEOUT_MS = 8000;
+const OUTPUT_TIMEOUT_MS = 15000;
+const SEARCH_HARD_LIMIT_MS = 120000;
+const STOP_GRACE_MS = 2000;
+const KILL_FAILSAFE_MS = 1000;
+const MAX_DEPTH = 30;
+const MAX_MULTIPV = 5;
+/** Pseudo-Score für terminale Stellungen (Matt am Brett) in cp. */
+export const TERMINAL_SCORE_CP = 100000;
+
+/**
+ * UCI-Zeilengrenzen (LineAssembler) und FEN-Validierung (isValidFen) leben in
+ * uci.ts — electron-frei und damit in Regressionstests ladbar (T02).
+ */
+
+/** Ein lebhafte Engine-Prozess mit eigenem Zustand (T01: Generationen statt shared mutable this.process). */
+interface EngineSession {
+  proc: ChildProcess;
+  generation: number;
+  name: string;
+  ready: boolean;
+  assembler: LineAssembler;
+  /** Aktive Suche — maximal eine gleichzeitig (Queue serialisiert). */
+  search: ActiveSearch | null;
+  /** Laufender uci/isready-Handshake. */
+  handshake: { resolve: (ok: boolean) => void; timer: NodeJS.Timeout } | null;
+}
+
+interface ActiveSearch {
+  requestedDepth: number;
+  multiPv: number;
+  isWhiteToMove: boolean;
+  // Primär-Variante (multipv 1 bzw. Einzel-PV)
   scoreCp: number;
-  mate?: number;
-  pv: string[];
-  depth: number;
+  mate: number | undefined;
+  bestPv: string[];
+  bound: 'exact' | 'lower' | 'upper';
+  actualDepth: number;
+  // MultiPV-Sammlung
+  pvMap: Map<number, { uci: string; scoreCp: number; mate?: number; pv: string[]; depth: number }>;
+  sawInfo: boolean;
+  stopRequested: boolean;
+  settled: boolean;
+  resolve: (result: MultiPvResult) => void;
+  inactivityTimer: NodeJS.Timeout;
+  hardTimer: NodeJS.Timeout;
+  stopGraceTimer: NodeJS.Timeout | null;
+}
+
+function clampInt(value: unknown, min: number, max: number, fallback: number): number {
+  const n = typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : NaN;
+  if (Number.isNaN(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+/** `(none)` und `0000` sind Leerzüge — beides als leer normalisieren. */
+function normalizeBestMove(token: string): string {
+  if (!token || token === '(none)' || token === '0000') return '';
+  return token;
 }
 
 export class StockfishEngine {
-  /** Max. Zeit ohne jegliche Engine-Ausgabe, bevor eine Suche als tot gilt. */
-  private static readonly OUTPUT_TIMEOUT_MS = 15000;
-
-  private process: ChildProcess | null = null;
   private currentPath: string = '';
-  private isReady: boolean = false;
   private engineName: string = 'Stockfish';
-  // Serialisiert alle UCI-Suchen: ein einzelner Engine-Prozess darf nie zwei
-  // gleichzeitig laufende `go depth ...` Suchen mit gemischten info-Zeilen haben.
+  /** Aktuelle Session — Event-Handler greifen immer auf ihre EIGENE Session zu. */
+  private session: EngineSession | null = null;
+  private sessionGeneration = 0;
+  /** Geteilte Initialisierungs-Promise: parallele Aufrufe teilen denselben Handshake (T01). */
+  private initPromise: Promise<boolean> | null = null;
+  /** Serialisiert alle UCI-Suchen: nie zwei `go depth` mit gemischten info-Zeilen. */
   private queue: Promise<unknown> = Promise.resolve();
+  private disposed = false;
 
   constructor() {
     this.currentPath = this.getDefaultPath();
@@ -71,338 +141,473 @@ export class StockfishEngine {
     return this.currentPath;
   }
 
+  /** Rein beobachtend — startet NIEMALS einen Prozess (T01). */
+  getStatus(): { installed: boolean; path: string; engineName: string; ready: boolean } {
+    return {
+      installed: this.isInstalled(),
+      path: this.currentPath,
+      engineName: this.engineName,
+      ready: this.isReady(),
+    };
+  }
+
+  private isReady(): boolean {
+    return !!this.session && this.session.ready && this.session.proc.exitCode === null;
+  }
+
+  /**
+   * Idempotente Initialisierung: läuft bereits ein Handshake, teilen alle
+   * Aufrufer dieselbe Promise; ist die Session bereit, passiert nichts.
+   */
+  ensureReady(): Promise<boolean> {
+    if (this.disposed) return Promise.resolve(false);
+    if (this.isReady()) return Promise.resolve(true);
+    if (!this.isInstalled()) return Promise.resolve(false);
+    if (this.initPromise) return this.initPromise;
+
+    this.initPromise = this.doInit().finally(() => {
+      this.initPromise = null;
+    });
+    return this.initPromise;
+  }
+
   setPath(newPath: string): boolean {
     if (fs.existsSync(newPath) && !fs.statSync(newPath).isDirectory()) {
       this.currentPath = newPath;
-      this.restart();
+      // Kontrollierter Abbruch: laufende Suche wird via exit-Event mit
+      // Teildaten aufgelöst, die Queue läuft weiter, die nächste Suche
+      // initialisiert gegen den neuen Pfad (T01).
+      this.restartSession();
       return true;
     }
     return false;
   }
 
-  private restart() {
-    if (this.process) {
-      try { this.process.kill(); } catch (e) {}
-      this.process = null;
-    }
-    this.isReady = false;
-  }
-
-  async init(): Promise<{ success: boolean; name: string; path: string }> {
-    if (!this.isInstalled()) {
-      return { success: false, name: 'None (stockfish.exe missing)', path: this.currentPath };
-    }
-
-    return new Promise((resolve) => {
+  private restartSession(): void {
+    this.initPromise = null;
+    const session = this.session;
+    this.session = null;
+    if (session) {
+      session.ready = false;
+      const hs = session.handshake;
+      if (hs) {
+        clearTimeout(hs.timer);
+        session.handshake = null;
+        hs.resolve(false);
+      }
+      if (session.search) {
+        const search = session.search;
+        session.search = null;
+        this.settleSearch(session, search, 'unavailable');
+      }
       try {
-        this.process = spawn(this.currentPath, [], { stdio: ['pipe', 'pipe', 'pipe'] });
-
-        let detectedName = 'Stockfish';
-        let resolved = false;
-
-        // Prozess kann während des Handshakes sterben -> Promise sonst tot.
-        this.process.on('exit', () => {
-          this.isReady = false;
-          if (!resolved) {
-            resolved = true;
-            clearTimeout(timer);
-            resolve({ success: false, name: 'Engine process exited', path: this.currentPath });
-          }
-        });
-
-        const timer = setTimeout(() => {
-          if (!resolved) {
-            resolved = true;
-            // Halbtoten Prozess aufräumen, sonst leakt er und stört künftige Inits.
-            try { this.process?.kill(); } catch (e) {}
-            this.process = null;
-            this.isReady = false;
-            resolve({ success: false, name: 'Timeout on init', path: this.currentPath });
-          }
-        }, 8000);
-
-        this.process.stdout?.on('data', (data: Buffer) => {
-          const lines = data.toString().split('\n');
-          for (const line of lines) {
-            if (line.startsWith('id name ')) {
-              detectedName = line.replace('id name ', '').trim();
-            }
-            if (line.trim() === 'uciok') {
-              this.process?.stdin?.write('isready\n');
-            }
-            if (line.trim() === 'readyok') {
-              this.isReady = true;
-              this.engineName = detectedName;
-              if (!resolved) {
-                resolved = true;
-                clearTimeout(timer);
-                resolve({ success: true, name: detectedName, path: this.currentPath });
-              }
-            }
-          }
-        });
-
-        this.process.on('error', (err) => {
-          if (!resolved) {
-            resolved = true;
-            clearTimeout(timer);
-            resolve({ success: false, name: err.message, path: this.currentPath });
-          }
-        });
-
-        this.process.stdin?.write('uci\n');
-      } catch (err: unknown) {
-        resolve({ success: false, name: (err as Error).message, path: this.currentPath });
-      }
-    });
-  }
-
-  async evaluateFen(fen: string, depth: number = 14): Promise<EngineResult> {
-    const task = () => this.evaluateFenInternal(fen, depth);
-    const result = this.queue.then(task, task);
-    this.queue = result.catch(() => undefined);
-    return result;
-  }
-
-  private async evaluateFenInternal(fen: string, depth: number = 14): Promise<EngineResult> {
-    if (!this.isInstalled()) {
-      return this.fallbackHeuristicEval(fen, depth);
-    }
-
-    if (!this.process || !this.isReady) {
-      const status = await this.init();
-      if (!status.success) {
-        return this.fallbackHeuristicEval(fen, depth);
+        session.proc.kill();
+      } catch (e) {
+        /* Prozess war bereits tot */
       }
     }
+  }
 
-    return new Promise((resolve) => {
-      let scoreCp = 0;
-      let mate: number | undefined = undefined;
-      let bestMoveUci = '';
-      let pv: string[] = [];
+  dispose(): void {
+    this.disposed = true;
+    this.restartSession();
+  }
 
-      const isWhiteToMove = fen.includes(' w ');
+  // -------------------------------------------------------------------------
+  // Initialisierung / Session-Aufbau
+  // -------------------------------------------------------------------------
 
-      // Watchdog: Ohne Output-Aktivität gilt die Suche als tot (Crash/Kill),
-      // sonst würde die Queue für IMMER blockiert und die App "zieht nie".
-      // Wird bei jeder info-Zeile zurückgesetzt — legitime Suchen senden
-      // kontinuierlich Output.
-      let settled = false;
-      let watchdog: NodeJS.Timeout;
-      const resetWatchdog = () => {
-        clearTimeout(watchdog);
-        watchdog = setTimeout(() => {
-          if (settled) return;
-          settled = true;
-          console.warn('[Stockfish] Suche ohne Output — Notauslösung nach Inaktivität.');
-          try { this.process?.stdin?.write('stop\n'); } catch (e) {}
-          this.process?.stdout?.removeListener('data', onData);
-          this.process?.removeListener('exit', onExit);
-          resolve({ scoreCp, mate, bestMoveUci: '', pv, depth });
-        }, StockfishEngine.OUTPUT_TIMEOUT_MS);
+  private doInit(): Promise<boolean> {
+    if (!this.isInstalled()) return Promise.resolve(false);
+
+    return new Promise<boolean>((resolve) => {
+      let proc: ChildProcess;
+      try {
+        proc = spawn(this.currentPath, [], { stdio: ['pipe', 'pipe', 'pipe'] });
+      } catch {
+        resolve(false);
+        return;
+      }
+
+      const session: EngineSession = {
+        proc,
+        generation: ++this.sessionGeneration,
+        name: this.engineName,
+        ready: false,
+        assembler: new LineAssembler(),
+        search: null,
+        handshake: null,
       };
 
-      const onExit = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(watchdog);
-        this.process?.stdout?.removeListener('data', onData);
-        resolve({ scoreCp, mate, bestMoveUci: '', pv, depth });
-      };
-
-      const onData = (data: Buffer) => {
-        resetWatchdog();
-        const lines = data.toString().split('\n');
-        for (const rawLine of lines) {
-          const line = rawLine.trim();
-          // Single-PV Stockfish output may still contain `multipv 1`.
-          const multiPvMatch = line.match(/multipv (\d+)/);
-          const isPrimaryVariation = !multiPvMatch || multiPvMatch[1] === '1';
-          if (line.startsWith('info') && line.includes('score') && isPrimaryVariation) {
-            const cpMatch = line.match(/score cp (-?\d+)/);
-            if (cpMatch) {
-              scoreCp = isWhiteToMove ? parseInt(cpMatch[1], 10) : -parseInt(cpMatch[1], 10);
-              mate = undefined;
-            }
-            const mateMatch = line.match(/score mate (-?\d+)/);
-            if (mateMatch) {
-              const raw = parseInt(mateMatch[1], 10);
-              mate = isWhiteToMove ? raw : -raw;
-            }
-            const pvMatch = line.match(/ pv (.+)$/);
-            if (pvMatch) pv = pvMatch[1].trim().split(/\s+/);
+      const finish = (ok: boolean) => {
+        if (session.handshake) {
+          clearTimeout(session.handshake.timer);
+          session.handshake = null;
+        }
+        if (ok) {
+          this.session = session;
+          this.engineName = session.name;
+          resolve(true);
+        } else {
+          if (this.session === session) this.session = null;
+          try {
+            proc.kill();
+          } catch (e) {
+            /* Spawn fehlgeschlagen — nichts zu killen */
           }
-
-          if (line.startsWith('bestmove')) {
-            const bm = line.split(/\s+/)[1] || '';
-            bestMoveUci = bm === '(none)' ? '' : bm;
-            settled = true;
-            clearTimeout(watchdog);
-            this.process?.stdout?.removeListener('data', onData);
-            this.process?.removeListener('exit', onExit);
-            // Reset MultiPV to 1
-            this.process?.stdin?.write('setoption name MultiPV value 1\n');
-            resolve({ scoreCp, mate, bestMoveUci, pv, depth });
-            return;
-          }
+          resolve(false);
         }
       };
 
-      this.process?.once('exit', onExit);
-      this.process?.stdout?.on('data', onData);
-      resetWatchdog();
-      this.process?.stdin?.write('setoption name MultiPV value 1\n');
-      this.process?.stdin?.write(`position fen ${fen}\n`);
-      this.process?.stdin?.write(`go depth ${depth}\n`);
-    });
-  }
+      session.handshake = { resolve: finish, timer: setTimeout(() => finish(false), INIT_TIMEOUT_MS) };
 
-  // Evaluate with MultiPV - returns top N candidate moves with evals
-  async evaluateFenMultiPv(fen: string, depth: number = 14, multiPv: number = 3): Promise<MultiPvResult> {
-    const task = () => this.evaluateFenMultiPvInternal(fen, depth, multiPv);
-    const result = this.queue.then(task, task);
-    this.queue = result.catch(() => undefined);
-    return result;
-  }
-
-  private async evaluateFenMultiPvInternal(fen: string, depth: number = 14, multiPv: number = 3): Promise<MultiPvResult> {
-    if (!this.isInstalled()) {
-      const fallback = this.fallbackHeuristicEval(fen, depth);
-      return { moves: [{ uci: fallback.bestMoveUci, scoreCp: fallback.scoreCp, pv: fallback.pv }], ...fallback };
-    }
-
-    if (!this.process || !this.isReady) {
-      const status = await this.init();
-      if (!status.success) {
-        const fallback = this.fallbackHeuristicEval(fen, depth);
-        return { moves: [{ uci: fallback.bestMoveUci, scoreCp: fallback.scoreCp, pv: fallback.pv }], ...fallback };
-      }
-    }
-
-    const isWhiteToMove = fen.includes(' w ');
-    const pvMap = new Map<number, { uci: string; scoreCp: number; mate?: number; pv: string[] }>();
-
-    return new Promise((resolve) => {
-      let bestMoveUci = '';
-      let resolved = false;
-
-      // Watchdog wie bei evaluateFenInternal — ohne ihn blockiert eine
-      // gestorbene Engine die Queue für immer.
-      let watchdog: NodeJS.Timeout;
-      const settle = (result: MultiPvResult) => {
-        if (resolved) return;
-        resolved = true;
-        clearTimeout(watchdog);
-        this.process?.stdout?.removeListener('data', onData);
-        this.process?.removeListener('exit', onExit);
-        resolve(result);
-      };
-      const resetWatchdog = () => {
-        clearTimeout(watchdog);
-        watchdog = setTimeout(() => {
-          console.warn('[Stockfish] MultiPV-Suche ohne Output — Notauslösung nach Inaktivität.');
-          try { this.process?.stdin?.write('stop\n'); } catch (e) {}
-          const best = pvMap.get(1) || { uci: '', scoreCp: 0, pv: [] };
-          settle({
-            moves: Array.from(pvMap.values()),
-            bestMoveUci: best.uci,
-            scoreCp: best.scoreCp,
-            mate: best.mate,
-            pv: best.pv,
-            depth,
-          });
-        }, StockfishEngine.OUTPUT_TIMEOUT_MS);
-      };
-
-      const onExit = () => {
-        const best = pvMap.get(1) || { uci: '', scoreCp: 0, pv: [] };
-        settle({
-          moves: Array.from(pvMap.values()),
-          bestMoveUci: best.uci,
-          scoreCp: best.scoreCp,
-          mate: best.mate,
-          pv: best.pv,
-          depth,
-        });
-      };
-
-      const onData = (data: Buffer) => {
-        resetWatchdog();
-        const lines = data.toString().split('\n');
-        for (const rawLine of lines) {
-          const line = rawLine.trim();
-          if (line.startsWith('info') && line.includes('multipv')) {
-            const pvIdxMatch = line.match(/multipv (\d+)/);
-            if (!pvIdxMatch) continue;
-            const pvIdx = parseInt(pvIdxMatch[1], 10);
-
-            let cpRaw = 0;
-            let mateRaw: number | undefined = undefined;
-            let pvArr: string[] = [];
-
-            const cpMatch = line.match(/score cp (-?\d+)/);
-            if (cpMatch) cpRaw = parseInt(cpMatch[1], 10);
-            const mateMatch = line.match(/score mate (-?\d+)/);
-            if (mateMatch) mateRaw = parseInt(mateMatch[1], 10);
-            const pvMatch = line.match(/ pv (.+)$/);
-            if (pvMatch) pvArr = pvMatch[1].trim().split(/\s+/);
-
-            pvMap.set(pvIdx, {
-              uci: pvArr[0] || '',
-              scoreCp: isWhiteToMove ? cpRaw : -cpRaw,
-              mate: mateRaw !== undefined ? (isWhiteToMove ? mateRaw : -mateRaw) : undefined,
-              pv: pvArr,
-            });
-          }
-
-          if (line.startsWith('bestmove')) {
-            const bm = line.split(/\s+/)[1] || '';
-            bestMoveUci = bm === '(none)' ? '' : bm;
-            if (!resolved) {
-              const moves = Array.from({ length: multiPv }, (_, i) => pvMap.get(i + 1) || { uci: '', scoreCp: 0, pv: [] }).filter(m => m.uci);
-              const best = pvMap.get(1) || { uci: bestMoveUci, scoreCp: 0, pv: [] };
-              // Reset MultiPV
-              this.process?.stdin?.write('setoption name MultiPV value 1\n');
-              settle({
-                moves,
-                bestMoveUci: best.uci || bestMoveUci,
-                scoreCp: best.scoreCp,
-                mate: best.mate,
-                pv: best.pv,
-                depth,
-              });
-            }
-          }
+      proc.on('error', () => {
+        session.ready = false;
+        finish(false);
+      });
+      proc.on('exit', () => {
+        session.ready = false;
+        finish(false);
+        this.onSessionExit(session);
+      });
+      proc.stdout?.setEncoding('utf8');
+      proc.stdout?.on('data', (chunk: string) => {
+        for (const line of session.assembler.push(chunk)) {
+          this.handleLine(session, line);
         }
-      };
+      });
 
-      this.process?.once('exit', onExit);
-      this.process?.stdout?.on('data', onData);
-      resetWatchdog();
-      this.process?.stdin?.write(`setoption name MultiPV value ${multiPv}\n`);
-      this.process?.stdin?.write(`position fen ${fen}\n`);
-      this.process?.stdin?.write(`go depth ${depth}\n`);
+      try {
+        proc.stdin?.write('uci\n');
+      } catch {
+        finish(false);
+      }
     });
   }
 
-  private fallbackHeuristicEval(fen: string, depth: number): EngineResult {
-    const pieceValues: Record<string, number> = {
-      p: 100, n: 320, b: 330, r: 500, q: 900, k: 20000,
-      P: -100, N: -320, B: -330, R: -500, Q: -900, K: -20000,
+  /**
+   * Zentrale Zeilenverarbeitung. Jede Zeile gehört zu genau einer Session;
+   * tote Sessions können nie wieder in den aktuellen Zustand schreiben.
+   */
+  private handleLine(session: EngineSession, rawLine: string): void {
+    const line = rawLine.trim();
+    if (!line) return;
+
+    if (line.startsWith('id name ')) {
+      session.name = line.slice('id name '.length).trim() || session.name;
+      return;
+    }
+
+    if (line === 'uciok') {
+      try {
+        session.proc.stdin?.write('isready\n');
+      } catch (e) {
+        /* Handshake schlägt über den exit-Handler fehl */
+      }
+      return;
+    }
+
+    if (line === 'readyok') {
+      session.ready = true;
+      const hs = session.handshake;
+      if (hs) {
+        clearTimeout(hs.timer);
+        session.handshake = null;
+        hs.resolve(true);
+      }
+      return;
+    }
+
+    if (session.search) {
+      this.handleSearchLine(session, session.search, line);
+    }
+    // Alles andere (info string, debug, ...) außerhalb einer Suche ignorieren.
+  }
+
+  // -------------------------------------------------------------------------
+  // Such-Zustandsautomat (T02)
+  // -------------------------------------------------------------------------
+
+  private handleSearchLine(session: EngineSession, search: ActiveSearch, line: string): void {
+    if (line.startsWith('info')) {
+      const depthMatch = line.match(/\bdepth (\d+)/);
+      const multiPvMatch = line.match(/\bmultipv (\d+)/);
+      const pvIdx = multiPvMatch ? parseInt(multiPvMatch[1], 10) : 1;
+      const scoreMatch = line.match(/\bscore (cp|mate) (-?\d+)/);
+      const pvMatch = line.match(/\bpv (.+)$/);
+
+      if (!scoreMatch && !pvMatch) return; // currmove/hash/NPS-Zeilen interessieren nicht
+
+      const isLowerbound = /\blowerbound\b/.test(line);
+      const isUpperbound = /\bupperbound\b/.test(line);
+      const bound: 'exact' | 'lower' | 'upper' = isLowerbound ? 'lower' : isUpperbound ? 'upper' : 'exact';
+      const depth = depthMatch ? parseInt(depthMatch[1], 10) : search.actualDepth;
+      const pvArr = pvMatch ? pvMatch[1].trim().split(/\s+/) : [];
+
+      let cpRaw = 0;
+      let mateRaw: number | undefined;
+      if (scoreMatch) {
+        if (scoreMatch[1] === 'cp') {
+          cpRaw = parseInt(scoreMatch[2], 10);
+        } else {
+          mateRaw = parseInt(scoreMatch[2], 10);
+        }
+      }
+      const scoreCpWhitePov = search.isWhiteToMove ? cpRaw : -cpRaw;
+      const mateWhitePov = mateRaw !== undefined ? (search.isWhiteToMove ? mateRaw : -mateRaw) : undefined;
+      const uci = pvArr[0] ? normalizeBestMove(pvArr[0]) : '';
+
+      const entry = {
+        uci: uci || (pvIdx === 1 ? '' : ''),
+        scoreCp: scoreCpWhitePov,
+        mate: mateWhitePov,
+        pv: pvArr,
+        depth,
+      };
+
+      // MultiPV-Map immer pflegen (auch bei multiPv=1 — Kosten ~0, Logik einheitlich)
+      const existing = search.pvMap.get(pvIdx);
+      // Nur "echte" Iterationen überschreiben: bound-Zeilen (mit hi/lo) nicht
+      // als endgültigen Wert einer besser bewerteten Variante verdrängen lassen.
+      const better =
+        !existing ||
+        depth >= existing.depth ||
+        (bound === 'exact' && existing ? true : false);
+      if (better) search.pvMap.set(pvIdx, entry);
+
+      if (pvIdx === 1) {
+        search.scoreCp = scoreCpWhitePov;
+        search.mate = mateWhitePov;
+        search.bound = bound;
+        if (depth > search.actualDepth) search.actualDepth = depth;
+        if (pvArr.length > 0) search.bestPv = pvArr;
+      }
+      search.sawInfo = true;
+      this.resetInactivity(session, search);
+      return;
+    }
+
+    if (line.startsWith('bestmove')) {
+      // Dieser bestmove gehört ZWINGEND zur laufenden Suche: die Queue startet
+      // die nächste Suche erst, NACHDEM dieser gesetzt und die Suche aufgelöst
+      // wurde (T02: stop → bestmove-Kopplung).
+      const token = line.split(/\s+/)[1] || '';
+      const best = normalizeBestMove(token);
+      search.stopGraceTimer = null;
+      this.settleSearch(session, search, 'complete', best);
+    }
+  }
+
+  private resetInactivity(session: EngineSession, search: ActiveSearch): void {
+    clearTimeout(search.inactivityTimer);
+    search.inactivityTimer = setTimeout(() => {
+      this.handleSearchTimeout(session, search);
+    }, OUTPUT_TIMEOUT_MS);
+  }
+
+  /** Inaktivitäts- ODER harte Gesamtlaufzeit überschritten: kontrolliert stoppen. */
+  private handleSearchTimeout(session: EngineSession, search: ActiveSearch): void {
+    if (search.settled) return;
+    if (search.stopRequested) return;
+    search.stopRequested = true;
+    console.warn('[Stockfish] Suche reagiert nicht — stop angefordert.');
+    try {
+      session.proc.stdin?.write('stop\n');
+    } catch (e) {
+      /* Prozess tot — exit-Handler löst auf */
+    }
+    search.stopGraceTimer = setTimeout(() => {
+      if (search.settled) return;
+      // bestmove blieb aus: Prozess kontrolliert ersetzen, BEVOR die Queue
+      // freigegeben wird — sonst würde das späte bestmove in die nächste
+      // Suche rutschen (Originaldefekt T02).
+      console.warn('[Stockfish] bestmove nach stop ausgeblieben — Engine-Prozess wird ersetzt.');
+      this.killSession(session);
+    }, STOP_GRACE_MS);
+  }
+
+  private clearSearchTimers(search: ActiveSearch): void {
+    clearTimeout(search.inactivityTimer);
+    clearTimeout(search.hardTimer);
+    if (search.stopGraceTimer) {
+      clearTimeout(search.stopGraceTimer);
+      search.stopGraceTimer = null;
+    }
+  }
+
+  private settleSearch(
+    session: EngineSession | null,
+    search: ActiveSearch,
+    status: AnalysisStatus,
+    bestMoveOverride?: string,
+  ): void {
+    if (search.settled) return;
+    search.settled = true;
+    this.clearSearchTimers(search);
+    if (session && session.search === search) {
+      session.search = null;
+    }
+
+    const finalStatus: AnalysisStatus = status === 'complete' && search.bound !== 'exact' ? 'partial' : status;
+    const bestMoveUci =
+      bestMoveOverride !== undefined
+        ? bestMoveOverride
+        : normalizeBestMove(search.bestPv[0] || '');
+
+    const primary = search.pvMap.get(1);
+    const result: MultiPvResult = {
+      scoreCp: primary ? primary.scoreCp : search.scoreCp,
+      mate: primary ? primary.mate : search.mate,
+      bestMoveUci: bestMoveUci || (primary ? primary.uci : ''),
+      pv: search.bestPv,
+      depth: search.requestedDepth,
+      actualDepth: primary ? Math.max(search.actualDepth, primary.depth) : search.actualDepth,
+      bound: search.bound,
+      status: finalStatus,
+      moves:
+        search.multiPv > 1
+          ? Array.from({ length: search.multiPv }, (_, i) => search.pvMap.get(i + 1))
+              .filter((m): m is NonNullable<typeof m> => !!m && !!m.uci)
+              .map(({ uci, scoreCp, mate, pv }) => ({ uci, scoreCp, mate, pv }))
+          : [],
     };
-
-    const boardPart = fen.split(' ')[0];
-    let score = 0;
-    for (const char of boardPart) {
-      if (char >= 'a' && char <= 'z' && pieceValues[char]) score -= pieceValues[char];
-      else if (char >= 'A' && char <= 'Z' && pieceValues[char.toLowerCase()]) score += pieceValues[char.toLowerCase()];
-    }
-
-    return { scoreCp: score, bestMoveUci: '', pv: [], depth: 1 };
+    search.resolve(result);
   }
 
-  dispose() {
-    this.restart();
+  private onSessionExit(session: EngineSession): void {
+    session.ready = false;
+    const hs = session.handshake;
+    if (hs) {
+      clearTimeout(hs.timer);
+      session.handshake = null;
+      hs.resolve(false);
+    }
+    if (session.search) {
+      const search = session.search;
+      session.search = null;
+      // Crash mitten in der Suche: gesammelte Teildaten mit Kennzeichnung liefern,
+      // Queue weiterlaufen lassen (T02: Crash blockiert Queue nicht).
+      this.settleSearch(session, search, search.sawInfo ? 'partial' : 'unavailable');
+    }
+    if (this.session === session) {
+      this.session = null;
+    }
+  }
+
+  private killSession(session: EngineSession): void {
+    session.ready = false;
+    try {
+      session.proc.kill();
+    } catch (e) {
+      /* bereits tot */
+    }
+    // Fail-safe: garantiertes Auflösen, falls das exit-Event ausbleibt.
+    const search = session.search;
+    if (search) {
+      setTimeout(() => {
+        this.settleSearch(session, search, search.sawInfo ? 'partial' : 'unavailable');
+      }, KILL_FAILSAFE_MS);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Öffentliche Such-API (Queue-serialisiert)
+  // -------------------------------------------------------------------------
+
+  async evaluateFen(fen: string, depth: number = 14, historyUci?: string[]): Promise<EngineResult> {
+    const task = () => this.evaluateInternal(fen, depth, historyUci, 1);
+    const result = this.queue.then(task, task);
+    this.queue = result.catch(() => undefined);
+    return result;
+  }
+
+  async evaluateFenMultiPv(fen: string, depth: number = 14, multiPv: number = 3, historyUci?: string[]): Promise<MultiPvResult> {
+    const task = () => this.evaluateInternal(fen, depth, historyUci, multiPv);
+    const result = this.queue.then(task, task);
+    this.queue = result.catch(() => undefined);
+    return result;
+  }
+
+  private async evaluateInternal(fen: string, depth: number, historyUci: string[] | undefined, multiPv: number): Promise<MultiPvResult> {
+    const unavailable = (): MultiPvResult => ({
+      scoreCp: 0,
+      bestMoveUci: '',
+      pv: [],
+      depth: clampInt(depth, 1, MAX_DEPTH, 14),
+      actualDepth: 0,
+      bound: 'exact',
+      status: 'unavailable' as AnalysisStatus,
+      moves: [],
+    });
+
+    if (this.disposed) return unavailable();
+    if (!isValidFen(fen)) return unavailable();
+    const validHistory = Array.isArray(historyUci)
+      ? historyUci.filter((u) => typeof u === 'string' && /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(u)).slice(0, 1024)
+      : [];
+
+    if (!this.isInstalled()) return unavailable();
+
+    const ready = await this.ensureReady();
+    const session = this.session;
+    if (!ready || !session || session.proc.exitCode !== null || !session.ready) {
+      return unavailable();
+    }
+
+    const requestedDepth = clampInt(depth, 1, MAX_DEPTH, 14);
+    const clampedMultiPv = clampInt(multiPv, 1, MAX_MULTIPV, 3);
+    return this.runSearch(session, fen, requestedDepth, clampedMultiPv, validHistory);
+  }
+
+  private runSearch(session: EngineSession, fen: string, requestedDepth: number, multiPv: number, historyUci: string[]): Promise<MultiPvResult> {
+    return new Promise<MultiPvResult>((resolve) => {
+      if (this.disposed || session.proc.exitCode !== null || !session.ready) {
+        resolve({
+          scoreCp: 0,
+          bestMoveUci: '',
+          pv: [],
+          depth: requestedDepth,
+          actualDepth: 0,
+          bound: 'exact',
+          status: 'unavailable',
+          moves: [],
+        });
+        return;
+      }
+
+      const search: ActiveSearch = {
+        requestedDepth,
+        multiPv,
+        isWhiteToMove: fen.includes(' w '),
+        scoreCp: 0,
+        mate: undefined,
+        bestPv: [],
+        bound: 'exact',
+        actualDepth: 0,
+        pvMap: new Map(),
+        sawInfo: false,
+        stopRequested: false,
+        settled: false,
+        resolve,
+        inactivityTimer: undefined as unknown as NodeJS.Timeout,
+        hardTimer: undefined as unknown as NodeJS.Timeout,
+        stopGraceTimer: null,
+      };
+
+      search.inactivityTimer = setTimeout(() => this.handleSearchTimeout(session, search), OUTPUT_TIMEOUT_MS);
+      search.hardTimer = setTimeout(() => this.handleSearchTimeout(session, search), SEARCH_HARD_LIMIT_MS);
+
+      session.search = search;
+
+      // UCI empfiehlt die Zughistorie mitzuliefern (Wiederholungs-/50-Züge-Erkennung).
+      const movesSuffix = historyUci.length > 0 ? ` moves ${historyUci.join(' ')}` : '';
+      try {
+        session.proc.stdin?.write(`setoption name MultiPV value ${multiPv}\n`);
+        session.proc.stdin?.write(`position fen ${fen}${movesSuffix}\n`);
+        session.proc.stdin?.write(`go depth ${requestedDepth}\n`);
+      } catch {
+        this.settleSearch(session, search, 'unavailable');
+      }
+    });
   }
 }

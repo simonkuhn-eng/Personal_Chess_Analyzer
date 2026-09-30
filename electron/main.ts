@@ -4,7 +4,22 @@ import fs from 'fs';
 import { StockfishEngine } from './stockfish';
 import { ChessDatabase } from './db';
 import { fetchMonthlyGames } from './chesscom';
+import { writeJsonFileAtomic } from './jsonStore';
 import { AppSettings, GameAnalysis } from '../src/types/chess';
+
+// Single-Instance-Lock: mehrere App-Instanzen würden games_db.json gegenseitig
+// beschädigen (T05).
+const gotTheLock = app.requestSingleInstanceLock();
+if (!gotTheLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+}
 
 let mainWindow: BrowserWindow | null = null;
 const engine = new StockfishEngine();
@@ -35,14 +50,14 @@ function loadSettings(): AppSettings {
   return defaultSettings;
 }
 
+/**
+ * Settings-Persistenz: Fehler werden NICHT verschluckt, sondern an den Renderer
+ * propagiert (T05) — sonst meldet die UI Erfolg, obwohl nichts gespeichert wurde.
+ */
 function saveSettings(settings: Partial<AppSettings>): AppSettings {
   const current = loadSettings();
   const updated = { ...current, ...settings };
-  try {
-    fs.writeFileSync(getSettingsPath(), JSON.stringify(updated, null, 2), 'utf-8');
-  } catch (e) {
-    console.error('Failed to save settings:', e);
-  }
+  writeJsonFileAtomic(getSettingsPath(), updated);
   return updated;
 }
 
@@ -96,22 +111,21 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
-  engine.dispose();
   if (process.platform !== 'darwin') {
     app.quit();
   }
 });
 
+app.on('will-quit', () => {
+  // Letzte Chance: kein Engine-Prozess darf das App-Ende überleben (T01).
+  engine.dispose();
+});
+
 // IPC Engine Handlers
 ipcMain.handle('engine:get-status', async () => {
-  const installed = engine.isInstalled();
-  const initResult = await engine.init();
-  return {
-    installed,
-    path: engine.getPath(),
-    engineName: initResult.name,
-    isReady: initResult.success,
-  };
+  // Rein beobachtend — KEIN init() mehr, das bei jedem Aufruf einen neuen
+  // Engine-Prozess erzeugt (T01).
+  return engine.getStatus();
 });
 
 ipcMain.handle('engine:open-engine-folder', async () => {
@@ -147,12 +161,18 @@ ipcMain.handle('engine:set-path', async (_, customPath: string) => {
   return success;
 });
 
-ipcMain.handle('engine:evaluate-fen', async (_, fen: string, depth?: number) => {
-  return await engine.evaluateFen(fen, depth || 14);
+// FEN/Depth/MultiPV an der IPC-Grenze validieren und klemmen (T02/T22).
+ipcMain.handle('engine:evaluate-fen', async (_, fen: unknown, depth?: unknown, historyUci?: unknown) => {
+  const d = typeof depth === 'number' && Number.isFinite(depth) ? Math.round(depth) : 14;
+  const history = Array.isArray(historyUci) ? (historyUci as string[]) : undefined;
+  return await engine.evaluateFen(fen as string, Math.min(30, Math.max(1, d)), history);
 });
 
-ipcMain.handle('engine:evaluate-fen-multipv', async (_, fen: string, depth?: number, multiPv?: number) => {
-  return await engine.evaluateFenMultiPv(fen, depth || 14, multiPv || 3);
+ipcMain.handle('engine:evaluate-fen-multipv', async (_, fen: unknown, depth?: unknown, multiPv?: unknown, historyUci?: unknown) => {
+  const d = typeof depth === 'number' && Number.isFinite(depth) ? Math.round(depth) : 14;
+  const pv = typeof multiPv === 'number' && Number.isFinite(multiPv) ? Math.round(multiPv) : 3;
+  const history = Array.isArray(historyUci) ? (historyUci as string[]) : undefined;
+  return await engine.evaluateFenMultiPv(fen as string, Math.min(30, Math.max(1, d)), Math.min(5, Math.max(1, pv)), history);
 });
 
 // IPC Database Handlers
@@ -191,5 +211,6 @@ ipcMain.handle('settings:get', async () => {
 });
 
 ipcMain.handle('settings:save', async (_, newSettings: Partial<AppSettings>) => {
+  // Rejected Promise erreicht den Renderer → UI kann echten Fehler zeigen (T05).
   return saveSettings(newSettings);
 });

@@ -5,6 +5,8 @@ import { GameAnalysis, GameMetadata, PlayerStats } from '../src/types/chess';
 import { classifyMissedIdea, classifyMatePattern, MISSED_IDEA_LABELS } from '../src/utils/moveInsights';
 import { getBookOpening, isKnownBookPosition } from '../src/utils/openingBook';
 import type { MissedIdea } from '../src/types/chess';
+import { writeJsonFileAtomic } from './jsonStore';
+import { isStableGameId } from '../src/utils/pgn';
 
 // chess.com/Lichess-Zeitkontrollen einordnen: "600+5", "300", "60/1+3", "1/259199" etc.
 function classifyTimeControl(timeControl?: string): string {
@@ -35,36 +37,70 @@ export class ChessDatabase {
   }
 
   private load() {
-    try {
-      if (fs.existsSync(this.filePath)) {
-        const raw = fs.readFileSync(this.filePath, 'utf-8');
-        this.data = JSON.parse(raw);
-        if (!Array.isArray(this.data.games)) {
-          this.data.games = [];
-        }
-        const uniqueGames = new Map<string, GameAnalysis>();
-        for (const game of this.data.games) {
-          uniqueGames.set(this.gameFingerprint(game), game);
-        }
-        if (uniqueGames.size !== this.data.games.length) {
-          this.data.games = [...uniqueGames.values()];
-          this.save();
-        }
-      } else {
+    if (!fs.existsSync(this.filePath)) {
+      try {
         this.save();
+      } catch (err) {
+        console.error('Error creating database:', err);
       }
+      return;
+    }
+
+    let raw: string;
+    try {
+      raw = fs.readFileSync(this.filePath, 'utf-8');
     } catch (err) {
-      console.error('Error loading database:', err);
+      console.error('Error reading database file:', err);
       this.data = { games: [] };
+      return;
+    }
+
+    let parsed: DbData;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      // T05: Beschädigte DB NIEMALS als leere Datenbank überschreiben.
+      // Original wird unter eindeutigem Namen gesichert (Recovery möglich),
+      // danach startet die App mit leerer DB — das nächste save() schreibt
+      // eine NEUE Datei, das Original bleibt erhalten.
+      const backupPath = `${this.filePath}.broken-${Date.now()}`;
+      try {
+        fs.renameSync(this.filePath, backupPath);
+        console.error(
+          `Datenbank war beschädigt — Original gesichert unter ${backupPath}. Neue leere Datenbank wird erstellt.`
+        );
+      } catch (backupErr) {
+        console.error('Datenbank beschädigt und Backup fehlgeschlagen — es wird NICHT gespeichert:', backupErr);
+      }
+      this.data = { games: [] };
+      return;
+    }
+
+    const games: GameAnalysis[] = Array.isArray(parsed?.games) ? parsed.games : [];
+    // Dedup: stabile IDs gruppieren nach ID; Legacy-Einträge (Zufalls-IDs aus
+    // der UUID-Ära) nach dem klassischen Fingerabdruck — so werden alte
+    // Duplikate bereinigt, ohne echte Partien zu verschmelzen (T06).
+    const uniqueGames = new Map<string, GameAnalysis>();
+    for (const game of games) {
+      const key = isStableGameId(game.id) ? `id:${game.id}` : `fp:${this.gameFingerprint(game)}`;
+      uniqueGames.set(key, game);
+    }
+    this.data = { games: [...uniqueGames.values()] };
+    if (uniqueGames.size !== games.length) {
+      try {
+        this.save();
+      } catch (err) {
+        console.error('Error saving deduplicated database:', err);
+      }
     }
   }
 
+  /**
+   * Atomar schreiben (T05): Fehler werden NICHT verschluckt — der Aufrufer
+   * (IPC-Handler) propagiert sie an die UI, die sonst fälschlich Erfolg meldet.
+   */
   private save() {
-    try {
-      fs.writeFileSync(this.filePath, JSON.stringify(this.data, null, 2), 'utf-8');
-    } catch (err) {
-      console.error('Error saving database:', err);
-    }
+    writeJsonFileAtomic(this.filePath, this.data);
   }
 
   private gameFingerprint(game: GameAnalysis): string {
@@ -73,20 +109,47 @@ export class ChessDatabase {
     return [normalize(game.white), normalize(game.black), moves || normalize(game.pgn)].join('|');
   }
 
+  /**
+   * T06 replaceAnalysis-Semantik: Eine Partie mit identischer ID wird durch
+   * die neue Analyse ERSETZT (Reanalyse aktualisiert, statt alte zu verwerfen).
+   * Der RAM-Stand wird erst nach erfolgreichem Schreiben übernommen (T05).
+   */
   saveGame(game: GameAnalysis): GameAnalysis {
+    const candidateGames: GameAnalysis[] = [];
+    let replacedGame: GameAnalysis | null = null;
     const existingIndex = this.data.games.findIndex((g) => g.id === game.id);
     if (existingIndex >= 0) {
-      this.data.games[existingIndex] = game;
+      candidateGames.push(...this.data.games);
+      // createdAt (Importzeitpunkt) bleibt bei Reanalyse stabil
+      replacedGame = { ...game, createdAt: this.data.games[existingIndex].createdAt || game.createdAt };
+      candidateGames[existingIndex] = replacedGame;
     } else {
       const fingerprint = this.gameFingerprint(game);
-      const duplicateIndex = this.data.games.findIndex((g) => this.gameFingerprint(g) === fingerprint);
+      // Fingerprint-Fallback nur für Legacy-Einträge: zwei NEUE Partien mit
+      // gleicher Zugfolge aber unterschiedlicher ID (unterschiedliches Datum)
+      // dürfen sich nicht gegenseitig überschreiben (T06/F07).
+      const duplicateIndex = this.data.games.findIndex((g) => {
+        if (isStableGameId(game.id) && isStableGameId(g.id)) return false;
+        return this.gameFingerprint(g) === fingerprint;
+      });
       if (duplicateIndex >= 0) {
-        return this.data.games[duplicateIndex];
+        candidateGames.push(...this.data.games);
+        replacedGame = { ...game, createdAt: this.data.games[duplicateIndex].createdAt || game.createdAt };
+        candidateGames[duplicateIndex] = replacedGame;
+      } else {
+        candidateGames.push(game, ...this.data.games); // most recent first
       }
-      this.data.games.unshift(game); // most recent first
     }
-    this.save();
-    return game;
+
+    const previous = this.data;
+    this.data = { games: candidateGames };
+    try {
+      this.save();
+    } catch (err) {
+      this.data = previous; // Rollback: RAM bleibt konsistent mit der Platte
+      throw err;
+    }
+    return replacedGame || game;
   }
 
   getGames(): (GameMetadata & { accuracyWhite: number; accuracyBlack: number; mistakeCount: number; blunderCount: number })[] {
@@ -130,12 +193,16 @@ export class ChessDatabase {
 
   deleteGame(id: string): boolean {
     const prevLen = this.data.games.length;
-    this.data.games = this.data.games.filter((g) => g.id !== id);
-    if (this.data.games.length !== prevLen) {
+    if (!this.data.games.some((g) => g.id === id)) return false;
+    const previous = this.data;
+    this.data = { games: this.data.games.filter((g) => g.id !== id) };
+    try {
       this.save();
-      return true;
+    } catch (err) {
+      this.data = previous;
+      throw err;
     }
-    return false;
+    return this.data.games.length === prevLen - 1;
   }
 
   getPlayerStats(targetPlayer: string = 'PlayerA'): PlayerStats {

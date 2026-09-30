@@ -14,6 +14,9 @@ export interface MultiPvResponse {
   mate?: number;
   pv: string[];
   depth: number;
+  actualDepth?: number;
+  bound?: 'exact' | 'lower' | 'upper';
+  status?: 'complete' | 'partial' | 'unavailable';
 }
 
 export interface ChessComGameSummary {
@@ -30,11 +33,11 @@ export interface ChessComGameSummary {
 
 export interface ElectronAPI {
   engine: {
-    getStatus: () => Promise<{ installed: boolean; path: string; engineName: string; isReady?: boolean }>;
+    getStatus: () => Promise<{ installed: boolean; path: string; engineName: string; ready: boolean }>;
     openEngineFolder: () => Promise<boolean>;
     setPath: (customPath: string) => Promise<boolean>;
-    evaluateFen: (fen: string, depth?: number) => Promise<EngineEvalResult>;
-    evaluateFenMultiPv: (fen: string, depth?: number, multiPv?: number) => Promise<MultiPvResponse>;
+    evaluateFen: (fen: string, depth?: number, historyUci?: string[]) => Promise<EngineEvalResult>;
+    evaluateFenMultiPv: (fen: string, depth?: number, multiPv?: number, historyUci?: string[]) => Promise<MultiPvResponse>;
     selectStockfishFile: () => Promise<string | null>;
   };
   db: {

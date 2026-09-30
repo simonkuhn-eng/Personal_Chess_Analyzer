@@ -32,6 +32,16 @@ export interface EngineEvalResult {
   bestMoveSan?: string;
   pv: string[];
   depth: number;
+  /** Tatsächlich erreichte Suchtiefe (kann bei Timeouts unter `depth` liegen). */
+  actualDepth?: number;
+  /** Score-Güte: 'lower'/'upper' bei vorzeitig abgebrochenen Suchen. */
+  bound?: 'exact' | 'lower' | 'upper';
+  /**
+   * Herkunft des Ergebnisses (T03): 'complete' = bestmove erhalten,
+   * 'partial' = abgebrochen mit Teildaten, 'unavailable' = keine Engine.
+   * Fehlt das Feld (alte Datensätze), gilt 'complete'.
+   */
+  status?: 'complete' | 'partial' | 'unavailable';
 }
 
 export interface MoveAnalysis {
@@ -55,6 +65,8 @@ export interface MoveAnalysis {
   winChanceDrop: number;    // drop in win% caused by this move
   quality: MoveQuality;
   comment?: string;
+  /** Eröffnungstheorie-Name dieser Stellung (getrennt von quality, T04). */
+  openingAnnotation?: string;
 }
 
 export interface GameMetadata {
@@ -80,6 +92,8 @@ export interface GameAnalysis extends GameMetadata {
   summaryWhite: QualitySummary;
   summaryBlack: QualitySummary;
   moves: MoveAnalysis[];
+  /** T03: true, wenn mindestens ein Zug nur Teildaten (Timeout/Crash) hat. */
+  analysisPartial?: boolean;
 }
 
 export interface PlayerStats {

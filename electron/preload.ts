@@ -6,8 +6,8 @@ export const electronAPI = {
     getStatus: () => ipcRenderer.invoke('engine:get-status'),
     openEngineFolder: () => ipcRenderer.invoke('engine:open-engine-folder'),
     setPath: (customPath: string) => ipcRenderer.invoke('engine:set-path', customPath),
-    evaluateFen: (fen: string, depth?: number) => ipcRenderer.invoke('engine:evaluate-fen', fen, depth),
-    evaluateFenMultiPv: (fen: string, depth?: number, multiPv?: number) => ipcRenderer.invoke('engine:evaluate-fen-multipv', fen, depth, multiPv),
+    evaluateFen: (fen: string, depth?: number, historyUci?: string[]) => ipcRenderer.invoke('engine:evaluate-fen', fen, depth, historyUci),
+    evaluateFenMultiPv: (fen: string, depth?: number, multiPv?: number, historyUci?: string[]) => ipcRenderer.invoke('engine:evaluate-fen-multipv', fen, depth, multiPv, historyUci),
     selectStockfishFile: () => ipcRenderer.invoke('engine:select-file'),
   },
   db: {

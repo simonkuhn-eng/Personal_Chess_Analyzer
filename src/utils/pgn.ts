@@ -46,6 +46,7 @@ export function parsePgnMetadata(pgnText: string): GameMetadata {
   const site = header['Site'] || 'Local';
   const whiteElo = header['WhiteElo'] || undefined;
   const blackElo = header['BlackElo'] || undefined;
+  const initialFen = header['FEN'] || undefined;
   let eco = header['ECO'];
   let openingName = header['Opening'];
 
@@ -62,8 +63,13 @@ export function parsePgnMetadata(pgnText: string): GameMetadata {
     }
   }
 
+  // T06: Stabile Partie-ID aus Quellidentität — dieselbe PGN erhält bei
+  // Reanalyse dieselbe ID statt einer neuen Zufalls-UUID (keine Duplikate).
+  const uciMoves = chess.history({ verbose: true }).map((m) => m.from + m.to + (m.promotion || ''));
+  const identityKey = gameIdentityKey({ white, black, date, site, result, timeControl: header['TimeControl'] ?? undefined, uciMoves, initialFen });
+
   return {
-    id: 'game_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
+    id: stableGameId(identityKey),
     createdAt: new Date().toISOString(),
     event,
     site,
@@ -86,6 +92,7 @@ export function extractMovesFromPgn(pgnText: string): {
   uci: string;
   from: string;
   to: string;
+  promotion?: string;
   piece: string;
   captured?: string;
   color: 'w' | 'b';
@@ -97,8 +104,12 @@ export function extractMovesFromPgn(pgnText: string): {
   const chess = new Chess();
   chess.loadPgn(pgnText);
 
+  // Simulator mit derselben Ausgangsstellung wie die Partie starten —
+  // SetUp/FEN-Partien hätten sonst falsche fenBefore/fenAfter (T17-Vorarbeit).
+  const fenMatch = pgnText.match(/\[FEN\s+"([^"]+)"\]/);
+  const simulator = fenMatch ? new Chess(fenMatch[1]) : new Chess();
+
   const history = chess.history({ verbose: true });
-  const simulator = new Chess();
   const moves = [];
 
   for (let i = 0; i < history.length; i++) {
@@ -118,6 +129,7 @@ export function extractMovesFromPgn(pgnText: string): {
       uci: move.from + move.to + (move.promotion || ''),
       from: move.from,
       to: move.to,
+      promotion: move.promotion,
       piece: move.piece,
       captured: move.captured,
       color: move.color,
@@ -132,9 +144,75 @@ export function extractMovesFromPgn(pgnText: string): {
 }
 
 /**
- * Stabiler Fingerprint einer Partie: "normalisiert weiß | schwarz | UCI-Zugfolge".
- * MUSS exakt der gameFingerprint-Formel aus electron/db.ts entsprechen,
- * sonst schlägt die Duplikaterkennung still fehl!
+ * FNV-1a 32-bit (T06): dependency-freier, stabiler Hash für Partieidentität.
+ * Zwei Seeds → 64 Bit Hashbreite, Kollisionsrisiko für private Datenbestände vernachlässigbar.
+ */
+function fnv1a(str: string, seed: number): number {
+  let hash = seed >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+function identityHash(key: string): string {
+  return (
+    fnv1a(key, 0x811c9dc5).toString(16).padStart(8, '0') +
+    fnv1a(key, 0xdeadbeef).toString(16).padStart(8, '0')
+  );
+}
+
+/** Stable-ID-Format: game_ + 16 Hexzeichen (vs. Legacy-Zufalls-IDs). */
+export function isStableGameId(id: string | undefined): boolean {
+  return typeof id === 'string' && /^game_[0-9a-f]{16}$/.test(id);
+}
+
+/**
+ * Identitätsschlüssel einer Partie (T06):
+ * - Chess.com-Partien: die Live-URL enthält die stabile Partie-ID.
+ * - Manuelle PGNs: konservativer Fingerabdruck aus Spielern, Datum, Site,
+ *   Result, Zeitkontrolle, Start-FEN und exakter Zugfolge.
+ */
+export function gameIdentityKey(input: {
+  white: string;
+  black: string;
+  date?: string;
+  site?: string;
+  result?: string;
+  timeControl?: string;
+  uciMoves: string[];
+  initialFen?: string;
+}): string {
+  const normalize = (value?: string) => (value || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const siteNorm = normalize(input.site);
+  const liveMatch = siteNorm.match(/chess\.com\/(?:game|games)\/(?:live\/)?(\d+)/);
+  if (liveMatch) {
+    return `chesscom:${liveMatch[1]}`;
+  }
+  const moves = (input.uciMoves || []).join(',');
+  return [
+    'manual',
+    normalize(input.white),
+    normalize(input.black),
+    normalize(input.date),
+    siteNorm,
+    normalize(input.result),
+    normalize(input.timeControl),
+    input.initialFen || 'start',
+    moves,
+  ].join('|');
+}
+
+export function stableGameId(identityKey: string): string {
+  return 'game_' + identityHash(identityKey);
+}
+
+/**
+ * Legacy-Fingerprint (Migration): "normalisiert weiß | schwarz | UCI-Zugfolge".
+ * Wird weiterhin für den Dedup-Abgleich beim Import genutzt (Import-Modals,
+ * db.getFingerprints) — die Partie-ID selbst kommt jetzt aus gameIdentityKey.
+ * MUSS exakt der gameFingerprint-Formel aus electron/db.ts entsprechen.
  */
 export function gameFingerprint(white: string, black: string, uciMoves: string[], pgn?: string): string {
   const normalize = (value: string | undefined) => (value || '').trim().toLowerCase().replace(/\s+/g, ' ');

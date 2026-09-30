@@ -87,6 +87,7 @@ export const OpeningTrainerView: React.FC = () => {
   // Freies Spiel
   const [engineThinking, setEngineThinking] = useState(false);
   const [evalCp, setEvalCp] = useState<number | null>(null);
+  const [evalMate, setEvalMate] = useState<number | undefined>(undefined);
   const [gameOverText, setGameOverText] = useState<string | null>(null);
 
   const chessRef = useRef<Chess>(new Chess());
@@ -289,7 +290,11 @@ export const OpeningTrainerView: React.FC = () => {
       if (!api) return;
       try {
         const ev = await api.engine.evaluateFen(fen, EVAL_BAR_DEPTH);
-        if (gen === evalGenRef.current) setEvalCp(ev.scoreCp);
+        if (gen === evalGenRef.current) {
+          // T03: mate nicht verwerfen — EvalBar zeigt M-N bzw. '#' korrekt
+          setEvalCp(ev.scoreCp);
+          setEvalMate(ev.mate);
+        }
       } catch {
         /* Engine nicht verfügbar — Balken bleibt neutral */
       }
@@ -322,6 +327,7 @@ export const OpeningTrainerView: React.FC = () => {
       const evaluation = await api.engine.evaluateFen(safeFen(chess), FREE_PLAY_DEPTH);
       if (gen !== boardGenRef.current) return; // Partie wurde inzwischen neu gestartet
       setEvalCp(evaluation.scoreCp);
+      setEvalMate(evaluation.mate);
       if (evaluation.bestMoveUci && evaluation.bestMoveUci.length >= 4) {
         const move = applyUci(chess, evaluation.bestMoveUci);
         if (move) {
@@ -532,7 +538,7 @@ export const OpeningTrainerView: React.FC = () => {
             <span>{modeLabel[mode]}{mode === 'frei' ? ' · Stockfish spielt den Gegner' : ` · ${line.color === 'w' ? 'Du spielst Weiß' : 'Du spielst Schwarz'}`}</span>
           </div>
           <div className="opening-board-stage">
-            <EvalBar scoreCp={evalCp ?? 0} isFlipped={line.color === 'b'} />
+            <EvalBar scoreCp={evalCp ?? 0} mate={evalMate} isFlipped={line.color === 'b'} />
             <Chessboard
               fen={fen}
               isFlipped={line.color === 'b'}

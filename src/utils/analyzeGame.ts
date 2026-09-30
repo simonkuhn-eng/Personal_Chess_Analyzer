@@ -1,7 +1,8 @@
 import { parsePgnMetadata, extractMovesFromPgn } from './pgn';
-import { calculateMoveAccuracy, classifyMove, getPlayerWinChance } from './analysis';
+import { calculateMoveAccuracy, classifyMove, getPlayerWinChance, terminalEval } from './analysis';
 import { isKnownBookPosition, getBookOpening } from './openingBook';
 import { GameAnalysis, MoveAnalysis, EngineEvalResult, QualitySummary } from '../types/chess';
+import { Chess } from 'chess.js';
 
 /** Wird geworfen, wenn eine laufende Analyse über shouldCancel abgebrochen wurde. */
 export class AnalysisCancelledError extends Error {
@@ -31,8 +32,24 @@ export async function analyzePgnGame(
 
   onProgress?.(0, rawMoves.length);
 
-  // Electron API check
+  // T03: Ohne Engine gibt es KEINE Scheinanalyse mehr (früher erfand ein
+  // Math.sin-Fallback im Web-Preview "Bewertungen" mit unbrauchbaren Bestzügen).
   const electronAPI = window.electronAPI;
+  if (!electronAPI?.engine?.evaluateFen) {
+    throw new Error(
+      'Partieanalyse erfordert die Desktop-App mit Stockfish-Engine. Im Browser ist keine echte Analyse möglich.'
+    );
+  }
+
+  // Start-FEN aus dem PGN-Header (SetUp-Partien), sonst Standardaufstellung —
+  // der Simulator muss exakt dieselbe Ausgangsstellung wie die Engine haben.
+  const fenMatch = sourcePgn.match(/\[FEN\s+"([^"]+)"\]/);
+  let board: Chess;
+  try {
+    board = fenMatch ? new Chess(fenMatch[1]) : new Chess();
+  } catch {
+    board = new Chess();
+  }
 
   const analyzedMoves: MoveAnalysis[] = [];
   const summaryWhite: QualitySummary = { brilliant: 0, great: 0, best: 0, excellent: 0, good: 0, book: 0, inaccuracy: 0, mistake: 0, blunder: 0, miss: 0 };
@@ -42,22 +59,34 @@ export async function analyzePgnGame(
   let blackAccSum = 0;
   let whiteCount = 0;
   let blackCount = 0;
-
-  // Evaluate initial position before move 1
-  let previousEval: EngineEvalResult = {
-    scoreCp: 20,
-    bestMoveUci: 'e2e4',
-    pv: ['e2e4'],
-    depth: 1,
-  };
+  let analysisPartial = false;
 
   if (shouldCancel?.()) {
     throw new AnalysisCancelledError();
   }
 
-  if (electronAPI) {
-    previousEval = await electronAPI.engine.evaluateFen(rawMoves[0].fenBefore, depth);
+  // Startstellung bewerten (nur hier ein Extra-Eval — für jeden weiteren Zug
+  // wird das evalAfter des Vorgängers wiederverwendet).
+  let previousEval: EngineEvalResult;
+  const startTerminal = terminalEval(board);
+  if (startTerminal) {
+    previousEval = startTerminal;
+  } else {
+    previousEval = await electronAPI.engine.evaluateFen(rawMoves[0].fenBefore, depth, []);
+    if (previousEval.status === 'unavailable') {
+      throw new Error(
+        'Stockfish ist nicht verfügbar — die Partie wurde NICHT analysiert. Bitte Engine-Pfad in den Einstellungen prüfen.'
+      );
+    }
+    if (previousEval.status === 'partial') {
+      analysisPartial = true;
+    }
   }
+
+  // Kumulative UCI-Zughistorie: die Engine erhält die komplette Partie
+  // (position fen <start> moves ...), damit Wiederholungs- und 50-Züge-Regeln
+  // korrekt in die Bewertung einfließen (T03).
+  const uciHistory: string[] = [];
 
   let outOfBook = false;
 
@@ -68,44 +97,60 @@ export async function analyzePgnGame(
     const m = rawMoves[i];
     onProgress?.(i + 1, rawMoves.length);
 
-    // Buch-Erkennung: Solange die Partie in einer bekannten ECO-Linie bleibt,
-    // gilt jeder Zug als Buchzug. Sobald eine Stellung unbekannt ist, wird
-    // dauerhaft normal klassifiziert (Latch — keine Rueckkehr ins Buch).
-    let isBookMove = false;
-    let bookName: string | null = null;
-    if (!outOfBook) {
-      if (isKnownBookPosition(m.fenBefore) && isKnownBookPosition(m.fenAfter)) {
-        isBookMove = true;
-        const op = getBookOpening(m.fenAfter);
-        if (op) bookName = op.eco === 'REP' ? op.name : `${op.eco} – ${op.name}`;
-      } else {
-        outOfBook = true;
+    // Simulator weiterschalten — chess.js 1.4.0 wirft bei illegalen Zügen;
+    // Züge stammen aus einem geparsten PGN und sind daher legal.
+    try {
+      board.move({ from: m.from, to: m.to, promotion: m.promotion });
+    } catch (err) {
+      throw new Error(`Fehler beim Nachspielen von Zug ${m.moveNumber} (${m.san}): Partie intern inkonsistent.`);
+    }
+    uciHistory.push(m.uci);
+
+    // T03: Terminale Stellung? Dann synthetisierte Bewertung, KEIN Engine-Aufruf
+    // auf einer toten Position (früher: mate 0 → cp 0 → "ausgeglichen").
+    let currentEval: EngineEvalResult;
+    const terminal = terminalEval(board);
+    if (terminal) {
+      currentEval = terminal;
+    } else {
+      currentEval = await electronAPI.engine.evaluateFen(m.fenAfter, depth, [...uciHistory]);
+      if (currentEval.status === 'unavailable') {
+        throw new Error(
+          'Stockfish ist nicht verfügbar — die Partie wurde NICHT analysiert. Bitte Engine-Pfad in den Einstellungen prüfen.'
+        );
+      }
+      if (currentEval.status === 'partial') {
+        analysisPartial = true;
       }
     }
 
-    let currentEval: EngineEvalResult;
-    if (electronAPI) {
-      currentEval = await electronAPI.engine.evaluateFen(m.fenAfter, depth);
-    } else {
-      // Fallback evaluation for web preview
-      currentEval = {
-        scoreCp: Math.round((Math.sin(i * 0.4) * 150)),
-        bestMoveUci: m.uci,
-        pv: [m.uci],
-        depth,
-      };
-    }
-
-    const isBest = previousEval.bestMoveUci === m.uci;
+    const isBest = previousEval.bestMoveUci !== '' && previousEval.bestMoveUci === m.uci;
     const classification = classifyMove({
       color: m.color,
       evalBefore: previousEval,
       evalAfter: currentEval,
       isPlayedMoveBest: isBest,
       plyNumber: m.ply,
-      isBookMove,
-      bookName,
+      isBookMove: false,
+      bookName: null,
     });
+
+    // T04: Buch-Erkennung liefert nur noch die ZUSATZINFO (Theoriename) —
+    // die Zugqualität kommt immer aus der realen Bewertung. Out-of-Book-Latch:
+    // sobald eine Stellung unbekannt ist, wird nicht mehr ins Buch geschaut.
+    let openingAnnotation: string | undefined;
+    if (!outOfBook) {
+      if (isKnownBookPosition(m.fenBefore) && isKnownBookPosition(m.fenAfter)) {
+        const op = getBookOpening(m.fenAfter);
+        if (op) {
+          openingAnnotation = op.eco === 'REP' ? `Buchzug (${op.name})` : `Buchzug (${op.eco} – ${op.name})`;
+        } else {
+          openingAnnotation = 'Buchzug aus der Eröffnungstheorie';
+        }
+      } else {
+        outOfBook = true;
+      }
+    }
 
     // Tally summary
     const summary = m.color === 'w' ? summaryWhite : summaryBlack;
@@ -143,13 +188,17 @@ export async function analyzePgnGame(
       winChanceDrop: classification.winChanceDrop,
       quality: classification.quality,
       comment: classification.comment,
+      openingAnnotation: openingAnnotation ?? classification.openingAnnotation,
     });
 
     previousEval = currentEval;
   }
 
-  const accuracyWhite = whiteCount > 0 ? Math.round((whiteAccSum / whiteCount) * 10) / 10 : 80;
-  const accuracyBlack = blackCount > 0 ? Math.round((blackAccSum / blackCount) * 10) / 10 : 80;
+  // Ehrliche Genauigkeit: wurde eine Farbe nicht bewertet (leere Partie),
+  // bleibt der Wert 0 — kein erfundener 80%-Wert. (Praxis: kommt bei gültigen
+  // Partien nicht vor, da immer beide Farben ziehen.)
+  const accuracyWhite = whiteCount > 0 ? Math.round((whiteAccSum / whiteCount) * 10) / 10 : 0;
+  const accuracyBlack = blackCount > 0 ? Math.round((blackAccSum / blackCount) * 10) / 10 : 0;
 
   const completeGame: GameAnalysis = {
     ...metadata,
@@ -159,6 +208,7 @@ export async function analyzePgnGame(
     summaryWhite,
     summaryBlack,
     moves: analyzedMoves,
+    analysisPartial,
   };
 
   return completeGame;

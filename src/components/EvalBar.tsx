@@ -10,6 +10,10 @@ interface EvalBarProps {
 export const EvalBar: React.FC<EvalBarProps> = ({ scoreCp, mate, isFlipped = false }) => {
   // Convert centipawns / mate into height percentage for White (0 - 100%)
   const getWhitePercentage = (): number => {
+    if (mate !== undefined && mate === 0) {
+      // Matt am Brett (T03): Gewinner aus dem white-POV-scoreCp-Vorzeichen
+      return scoreCp >= 0 ? 100 : 0;
+    }
     if (mate !== undefined && mate !== 0) {
       return mate > 0 ? 100 : 0;
     }

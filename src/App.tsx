@@ -55,10 +55,11 @@ export const App: React.FC = () => {
   const [trainingGames, setTrainingGames] = useState<GameAnalysis[]>([]);
   const [playerStats, setPlayerStats] = useState<PlayerStats | null>(null);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
-  const [engineStatus, setEngineStatus] = useState<{ installed: boolean; path: string; engineName: string }>({
+  const [engineStatus, setEngineStatus] = useState<{ installed: boolean; path: string; engineName: string; ready?: boolean }>({
     installed: false,
     path: 'engine/stockfish.exe',
     engineName: 'Stockfish',
+    ready: false,
   });
 
   const getElectron = () => {
@@ -187,10 +188,17 @@ export const App: React.FC = () => {
       !analyzedGame.white.toLowerCase().includes(settings.playerName.toLowerCase());
     setIsFlipped(isUserBlack);
 
-    // Save to local database
+    // Save to local database — kanonisches Ergebnis nutzen: bei Reanalyse
+    // ersetzt die neue Analyse den bestehenden Eintrag (stabile ID, T06);
+    // das zurückgegebene Objekt enthält den konsolidierten createdAt-Zeitpunkt.
     const api = getElectron();
     if (api) {
-      await api.db.saveGame(analyzedGame);
+      try {
+        const saved = await api.db.saveGame(analyzedGame);
+        if (saved) setCurrentGame(saved);
+      } catch (err) {
+        console.error('Partie konnte nicht gespeichert werden:', err);
+      }
       refreshData();
     }
   };
@@ -350,8 +358,15 @@ export const App: React.FC = () => {
         <div className="nav-right">
           {/* Stockfish Status Pill */}
           <div className="engine-status-pill" title={`Stockfish UCI Pfad: ${engineStatus.path}`}>
-            <span className={`engine-status-dot ${engineStatus.installed ? 'ready' : 'warning'}`} />
-            <span>{engineStatus.installed ? engineStatus.engineName : 'Fallback Engine'}</span>
+            {/* T01: installed (Binary vorhanden) und ready (Prozess handshake ok) getrennt */}
+            <span className={`engine-status-dot ${engineStatus.ready ? 'ready' : engineStatus.installed ? 'warning' : 'error'}`} />
+            <span>
+              {engineStatus.ready
+                ? engineStatus.engineName
+                : engineStatus.installed
+                  ? `${engineStatus.engineName} (startet bei Bedarf)`
+                  : 'Keine Engine installiert'}
+            </span>
           </div>
 
           <button className="btn-primary" onClick={() => setIsImportOpen(true)} style={{ padding: '7px 14px' }}>

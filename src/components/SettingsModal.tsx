@@ -4,9 +4,9 @@ import { X, FolderOpen, FileCode, CheckCircle, AlertTriangle, Save } from 'lucid
 
 interface SettingsModalProps {
   settings: AppSettings;
-  engineStatus: { installed: boolean; path: string; engineName: string };
+  engineStatus: { installed: boolean; path: string; engineName: string; ready?: boolean };
   onClose: () => void;
-  onSave: (newSettings: Partial<AppSettings>) => void;
+  onSave: (newSettings: Partial<AppSettings>) => void | Promise<void>;
   onOpenEngineFolder: () => void;
   onSelectStockfishFile: () => Promise<string | null>;
 }
@@ -23,15 +23,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [depth, setDepth] = useState(settings.engineDepth);
   const [soundEnabled, setSoundEnabled] = useState(settings.soundEnabled);
   const [savedSuccess, setSavedSuccess] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
 
-  const handleSave = () => {
-    onSave({
-      playerName: playerName.trim() || 'PlayerA',
-      engineDepth: depth,
-      soundEnabled,
-    });
-    setSavedSuccess(true);
-    setTimeout(() => setSavedSuccess(false), 2000);
+  /**
+   * T05: Erfolg wird erst gemeldet, wenn die Persistenz ERFOLGREICH war —
+   * ein abgelehntes Save (Schreibfehler, gesperrte Datei) zeigt jetzt einen
+   * echten Fehler statt der alten Schein-Bestätigung.
+   */
+  const handleSave = async () => {
+    if (saving) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      await onSave({
+        playerName: playerName.trim() || 'PlayerA',
+        engineDepth: depth,
+        soundEnabled,
+      });
+      setSavedSuccess(true);
+      setTimeout(() => setSavedSuccess(false), 2000);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Einstellungen konnten nicht gespeichert werden.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -77,7 +93,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {engineStatus.installed ? (
                 <span style={{ color: '#81b64c', fontSize: '0.82rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px' }}>
                   <CheckCircle size={15} />
-                  {engineStatus.engineName} aktiv
+                  {engineStatus.engineName}
+                  {engineStatus.ready ? ' aktiv' : ' bereit (startet bei Bedarf)'}
                 </span>
               ) : (
                 <span style={{ color: '#e69d00', fontSize: '0.82rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -148,15 +165,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {/* Save Button */}
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '10px' }}>
-            {savedSuccess ? (
+            {saveError ? (
+              <span style={{ color: '#e06c5a', fontSize: '0.88rem', fontWeight: 600 }}>
+                {saveError}
+              </span>
+            ) : savedSuccess ? (
               <span style={{ color: '#81b64c', fontSize: '0.88rem', fontWeight: 600 }}>
                 Einstellungen erfolgreich gespeichert!
               </span>
             ) : <span />}
 
-            <button className="btn-primary" onClick={handleSave} style={{ padding: '10px 24px' }}>
+            <button className="btn-primary" onClick={handleSave} disabled={saving} style={{ padding: '10px 24px' }}>
               <Save size={16} />
-              <span>Speichern</span>
+              <span>{saving ? 'Speichert…' : 'Speichern'}</span>
             </button>
           </div>
         </div>
