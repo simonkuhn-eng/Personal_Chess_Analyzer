@@ -420,7 +420,20 @@ export class StockfishEngine {
       const token = line.split(/\s+/)[1] || '';
       const best = normalizeBestMove(token);
       search.stopGraceTimer = null;
-      this.settleSearch(session, search, 'complete', best);
+      // R09: Abgebrochene/leere Läufe niemals als 'complete' melden:
+      // - bestmove ganz ohne info-Frame → 'unavailable' (scoreCp wäre nur der
+      //   0-Platzhalter, keine belastbare Auswertung);
+      // - bestmove nach angefordertem stop → 'partial' (Tiefe nicht erreicht,
+      //   auch wenn das letzte info-Frame 'exact' meldete);
+      // - bound !== 'exact' → 'partial' (letzte Meldung war eine Grenzsuche).
+      // Niedrige Tiefe ALLEIN ist KEIN Fehler: legitime frühe Engine-Abschlüsse
+      // (z. B. gefundenes Matt) bleiben 'complete'.
+      const abortedStatus: AnalysisStatus = !search.sawInfo
+        ? 'unavailable'
+        : search.stopRequested || search.bound !== 'exact'
+          ? 'partial'
+          : 'complete';
+      this.settleSearch(session, search, abortedStatus, best);
     }
   }
 
@@ -474,7 +487,15 @@ export class StockfishEngine {
       session.search = null;
     }
 
-    const finalStatus: AnalysisStatus = status === 'complete' && search.bound !== 'exact' ? 'partial' : status;
+    // R09: Der bestmove-Pfad markiert abgebrochene/leere Läufe bereits als
+    // 'partial'/'unavailable' (stopRequested/sawInfo/bound). Hier verbleibt
+    // die bound-Sicherung für 'complete'-Aufrufe. Niedrige Tiefe ALLEIN ist
+    // KEIN Fehler — legitime frühe Engine-Abschlüsse (z. B. gefundenes Matt)
+    // bleiben 'complete'.
+    const finalStatus: AnalysisStatus =
+      status === 'complete' && search.bound !== 'exact'
+        ? 'partial'
+        : status;
     const bestMoveUci =
       bestMoveOverride !== undefined
         ? bestMoveOverride

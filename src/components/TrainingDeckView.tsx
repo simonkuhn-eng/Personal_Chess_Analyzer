@@ -101,7 +101,8 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
   const helpedRef = useRef(false);
   const [queue, setQueue] = useState<string[]>([]);
   const [currentKey, setCurrentKey] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<'correct' | 'wrong' | null>(null);
+  // R03: 'uncertain' = Technikproblem — Karte bleibt ungewertet im Stapel.
+  const [feedback, setFeedback] = useState<'correct' | 'wrong' | 'uncertain' | null>(null);
   const [acceptedReason, setAcceptedReason] = useState<string | null>(null);
   const [revealed, setRevealed] = useState(false);
   const [hintVisible, setHintVisible] = useState(false);
@@ -129,12 +130,19 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
   // weiterschaltet; advanceTimerRef loest den Wechsel nach der Pause aus.
   const solvedHoldRef = useRef(false);
   const advanceTimerRef = useRef<number | undefined>(undefined);
+  // R04: wartende Fehlversuche — der Lapse-Eintrag entsteht erst beim
+  // expliziten Weitergehen (advance), damit die Karte während der
+  // Erklärungsladung nicht aus der Sitzung verschwindet.
+  const pendingWrongKeyRef = useRef<string | null>(null);
+  // R04: initiale Sitzungsquote (sessionCards schrumpft durch Konsum — die
+  // Abschluss-Bedingung vergleicht gegen die URSPRÜNGLICHE Größe).
+  const sessionQuoteRef = useRef(0);
 
-  // T15: Sitzung = fällige (älteste zuerst) + neue Karten, begrenzt; freiwillige
-  // Übung ignoriert die Fälligkeit (alle Karten, gemischt).
-  const availableCards = useMemo(() => {
+  // R04: Sitzung = EINMAL berechnete feste Auswahl (fällige zuerst + neue,
+  // begrenzt auf MAX_SESSION_CARDS). store-Änderungen während der Sitzung
+  // rücken KEINE neuen Karten nach — die Quote wird konsumiert.
+  const [sessionCards, setSessionCards] = useState<TrainingCard[]>(() => {
     const now = Date.now();
-    if (voluntary) return shuffle(cards).slice(0, MAX_SESSION_CARDS);
     const due: TrainingCard[] = [];
     const fresh: TrainingCard[] = [];
     for (const card of cards) {
@@ -143,8 +151,57 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
       else if (isDue(entry, now)) due.push(card);
     }
     due.sort((a, b) => (store.reviews[a.key]?.dueAt || 0) - (store.reviews[b.key]?.dueAt || 0));
+    sessionQuoteRef.current = Math.min(cards.length, MAX_SESSION_CARDS);
     return [...due, ...shuffle(fresh)].slice(0, MAX_SESSION_CARDS);
-  }, [cards, store, voluntary]);
+  });
+  const [answeredCount, setAnsweredCount] = useState(0);
+  const [dueTick, setDueTick] = useState(0);
+
+  // R04: Neuaufbau der Sitzung nur bei Karten-/Filter-/Freiwillig-Wechsel oder
+  // Fälligkeits-Tick — niemals mitten in einer laufenden Karte (currentKey)
+  // und nicht nach konsumierter Sitzung (answeredCount > 0 → Abschluss).
+  useEffect(() => {
+    if (currentKey !== null || answeredCount > 0) return;
+    const now = Date.now();
+    let selection: TrainingCard[];
+    if (voluntary) {
+      selection = shuffle(cards).slice(0, MAX_SESSION_CARDS);
+    } else {
+      const due: TrainingCard[] = [];
+      const fresh: TrainingCard[] = [];
+      for (const card of cards) {
+        const entry = store.reviews[card.key];
+        if (!entry) fresh.push(card);
+        else if (isDue(entry, now)) due.push(card);
+      }
+      due.sort((a, b) => (store.reviews[a.key]?.dueAt || 0) - (store.reviews[b.key]?.dueAt || 0));
+      selection = [...due, ...shuffle(fresh)].slice(0, MAX_SESSION_CARDS);
+    }
+    setSessionCards(selection);
+    sessionQuoteRef.current = selection.length;
+    pendingWrongKeyRef.current = null; // kein Stale-Pending über Sitzungsgrenzen
+    setAnsweredCount(0);
+    // store/answeredCount absichtlich NICHT in den Deps: die Sitzung bleibt
+    // fix, während recordReview die Persistenz aktualisiert (kein Nachrücken).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cards, voluntary, dueTick]);
+
+  // R04: Fälligkeit bei Zeit-/Fokusereignissen aktualisieren — eine offen
+  // gelassene "Nichts fällig"-Ansicht erkennt das Verstreichen der Intervalle.
+  useEffect(() => {
+    const bump = () => {
+      if (document.visibilityState !== 'hidden') setDueTick((tick) => tick + 1);
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') bump();
+    };
+    const timer = window.setInterval(bump, 30_000);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
 
   // T15: Progresszahlen beziehen sich IMMER auf die Karten des aktuellen Decks
   // (nicht auf die globale Set-Größe — früher konnte "20/4" angezeigt werden).
@@ -226,7 +283,9 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
   }, [currentKey, currentCard?.key]);
 
   useEffect(() => {
-    const availableKeys = availableCards.map((card) => card.key);
+    // R04: Quelle ist die FESTE Sitzungsauswahl — kein Nachrücken aus dem
+    // Store; falsche Karten bleiben in der Liste und kommen wieder.
+    const availableKeys = sessionCards.map((card) => card.key);
     setQueue((oldQueue) => {
       const validQueue = oldQueue.filter((key) => availableKeys.includes(key) && key !== currentKey);
       const missing = availableKeys.filter((key) => key !== currentKey && !validQueue.includes(key));
@@ -236,7 +295,7 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
       // Haltephase nach richtiger Loesung: Karte bleibt 1s gruen stehen
       if (!solvedHoldRef.current) setCurrentKey(null);
     }
-  }, [availableCards, currentKey]);
+  }, [sessionCards, currentKey]);
 
   useEffect(() => {
     if (!currentKey && queue.length > 0) {
@@ -294,10 +353,23 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
   // Weiter zur naechsten Karte. Fehlgeschlagene Karten bleiben ungelöst und
   // landen automatisch am Ende des Stapels (Rebuild-Effekt) — kommen also
   // zuletzt wieder. Gelöste Karten scheiden aus.
-  const advance = () => {
+  const advance = (requeue: boolean) => {
     if (!currentCard) return;
     solvedHoldRef.current = false;
     helpedRef.current = false;
+    // R04: wartende Fehlversuche JETZT verbuchen — die Karte blieb während
+    // der Erklärung sichtbar und bleibt in der Sitzung (requeue=true).
+    // Bei requeue=false (gelöst) konsumiert die Karte die Sitzungsquote.
+    if (requeue) {
+      const wrongKey = pendingWrongKeyRef.current;
+      pendingWrongKeyRef.current = null;
+      if (wrongKey) recordReview(wrongKey, 'wrong');
+    } else {
+      setSessionCards((prev) => prev.filter((card) => card.key !== currentCard.key));
+      // Nur KONSUMIERTE Karten zählen zur Quota (requeues zählen nicht —
+      // sonst täuscht der Zähler einen vorzeitigen Sitzungsabschluss).
+      setAnsweredCount((count) => count + 1);
+    }
     if (advanceTimerRef.current !== undefined) {
       window.clearTimeout(advanceTimerRef.current);
       advanceTimerRef.current = undefined;
@@ -321,6 +393,13 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
   const applyJudgement = (judgement: TrainingJudgement, playedUci: string) => {
     if (!currentCard) return;
     setChecking(false);
+    if (judgement.verdict.kind === 'uncertain') {
+      // R03: Technikproblem — weder Erfolg noch Lapse verbuchen; Mastery und
+      // Scheduler bleiben unverändert, die Karte bleibt fällig.
+      setFeedback('uncertain');
+      setAcceptedReason(judgement.verdict.reason);
+      return;
+    }
     if (judgement.verdict.kind === 'best' || judgement.verdict.kind === 'accepted') {
       // Zug real auf dem Brett ausfuehren: Figur zieht/schlaegt mit der
       // gewoehnlichen Slide-Animation (lastAttempt + neues FEN), statt nur
@@ -339,11 +418,13 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
       if (advanceTimerRef.current !== undefined) window.clearTimeout(advanceTimerRef.current);
       advanceTimerRef.current = window.setTimeout(() => {
         advanceTimerRef.current = undefined;
-        advance();
+        advance(false);
       }, 1000);
     } else {
       // T15: unabhängiger Fehlversuch = Lapse — zurück auf kurze Wiederholung.
-      recordReview(currentCard.key, 'wrong');
+      // R04: Der Eintrag entsteht erst beim expliziten Weitergehen (advance),
+      // damit die Karte während der Erklärungsladung sichtbar bleibt.
+      pendingWrongKeyRef.current = currentCard.key;
       helpedRef.current = false;
       setFeedback('wrong');
       setRevealed(true); // Automatically show solution on wrong move
@@ -412,6 +493,9 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
     });
     setVoluntary(false);
     setCurrentKey(null);
+    setAnsweredCount(0);
+    pendingWrongKeyRef.current = null;
+    setDueTick((tick) => tick + 1); // R04: Sitzung nach Reset neu aufbauen
   };
 
   if (cards.length === 0) {
@@ -439,6 +523,26 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
     );
   }
 
+  if (!currentCard && sessionCards.length === 0 && sessionQuoteRef.current > 0) {
+    // R04: feste Sitzungsquote konsumiert — Abschluss ist sichtbar; weiteres
+    // Üben ist eine bewusste Aktion.
+    return (
+      <div className="training-deck-empty">
+        <CheckCircle2 size={56} color="#81b64c" />
+        <h2>Sitzung abgeschlossen</h2>
+        <p>
+          {answeredCount} von {sessionQuoteRef.current} Karten in dieser Sitzung bearbeitet. Weitere Übung startest du bewusst.
+        </p>
+        <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap' }}>
+          <button className="btn-secondary" onClick={() => { setAnsweredCount(0); setVoluntary(true); setDueTick((tick) => tick + 1); }}>
+            <Play size={16} />
+            Nochmal üben
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (!currentCard) {
     // T15: Fälligkeitslogik — "nichts fällig" ≠ fertig; nächste Wiederholung
     // benennen und freiwillige Übung anbieten.
@@ -454,7 +558,7 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
           {nextDueText ? ` Nächste Wiederholung: ${nextDueText}.` : ' Alle Karten im 30-Tage-Rhythmus.'}
         </p>
         <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap' }}>
-          <button className="btn-secondary" onClick={() => setVoluntary(true)}>
+          <button className="btn-secondary" onClick={() => { setAnsweredCount(0); setVoluntary(true); setDueTick((tick) => tick + 1); }}>
             <Play size={16} />
             Trotzdem üben
           </button>
@@ -543,6 +647,7 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
             <div className="training-feedback success"><CheckCircle2 size={20} /> {acceptedReason || 'Richtig.'} Nächste Wiederholung: {formatDueIn(store.reviews[currentCard.key])}.</div>
           )}
           {feedback === 'wrong' && <div className="training-feedback failure"><AlertCircle size={20} /> Noch nicht. Die Karte bleibt im Stapel und kommt später wieder.</div>}
+          {feedback === 'uncertain' && <div className="training-feedback uncertain"><AlertCircle size={20} /> {acceptedReason || 'Engine-Bewertung gerade nicht verfügbar.'} Der Versuch wird nicht gewertet.</div>}
 
           {feedback === 'wrong' && (
             <div className="training-explanation">
@@ -588,11 +693,12 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
           )}
 
           <div className="training-deck-actions">
-            <button className="btn-secondary" onClick={() => setHintVisible(true)} disabled={hintVisible || feedback !== null}
-              onMouseDown={() => {
-                helpedRef.current = true; // T15: Hinweis = unterstützte Antwort
-              }}
-            >
+            <button className="btn-secondary" onClick={() => {
+              // R04: Hilfsflag in derselben zugänglichen Aktion wie die Anzeige —
+              // Tastatur-Aktivierung (Enter/Space) feuert nur click.
+              helpedRef.current = true; // T15: Hinweis = unterstützte Antwort
+              setHintVisible(true);
+            }} disabled={hintVisible || feedback !== null}>
               <Lightbulb size={16} /> Beste Figur markieren
             </button>
             <button className="btn-secondary" onClick={() => {
@@ -601,8 +707,8 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
             }} disabled={feedback !== null}>
               <Eye size={16} /> {revealed ? 'Lösung ausblenden' : 'Lösung zeigen'}
             </button>
-            {feedback === 'wrong' && <button className="btn-primary" onClick={advance}>Nächste Karte</button>}
-            {feedback === 'correct' && <button className="btn-primary" onClick={advance}>Nächste Karte</button>}
+            {(feedback === 'wrong' || feedback === 'uncertain') && <button className="btn-primary" onClick={() => advance(true)}>Nächste Karte</button>}
+            {feedback === 'correct' && <button className="btn-primary" onClick={() => advance(false)}>Nächste Karte</button>}
           </div>
         </aside>
       </div>

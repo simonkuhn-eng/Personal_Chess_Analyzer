@@ -181,6 +181,13 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
   // T07: Schachliche Bewertung statt reiner UCI-Vergleichs.
   const applyJudgement = (judgement: TrainingJudgement, playedUci: string) => {
     setChecking(false);
+    if (judgement.verdict.kind === 'uncertain') {
+      // R03: Technikproblem — kein Scheduler-Eintrag (Mastery unverändert),
+      // ehrliche Meldung; der Versuch kann wiederholt werden (Brett bleibt
+      // bedienbar, userSuccess bleibt null).
+      setAcceptedReason(judgement.verdict.reason);
+      return;
+    }
     if (judgement.verdict.kind === 'best' || judgement.verdict.kind === 'accepted') {
       // Zug real ausfuehren: vollständige UCI inkl. gewählter Umwandlungsfigur (T07/T08).
       if (judgement.fenAfter) setBoardFen(judgement.fenAfter);
@@ -404,6 +411,26 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
               >
                 <AlertCircle size={22} />
                 <span>Nicht ganz optimal. Probiere eine andere Idee oder lass dir die Lösung zeigen!</span>
+              </div>
+            )}
+
+            {/* R03: Technikproblem — ehrlicher Hinweis, kein Scheduler-Eintrag */}
+            {userSuccess === null && acceptedReason !== null && (
+              <div
+                style={{
+                  background: 'rgba(224, 195, 106, 0.12)',
+                  border: '1px solid rgba(224, 195, 106, 0.4)',
+                  padding: '14px',
+                  borderRadius: '8px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '10px',
+                  color: '#e0c36a',
+                  fontWeight: 600,
+                }}
+              >
+                <AlertCircle size={22} />
+                <span>{acceptedReason} Du kannst den Zug erneut versuchen.</span>
               </div>
             )}
 

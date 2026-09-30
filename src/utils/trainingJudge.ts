@@ -32,7 +32,10 @@ export type TrainingVerdict =
   /** Gleichwertige Alternative — als Erfolg werten. */
   | { kind: 'accepted'; reason: string }
   /** Echter schachlicher Fehler. */
-  | { kind: 'wrong'; reason: string };
+  | { kind: 'wrong'; reason: string }
+  /** R03: Technikproblem (unbelastbare Bewertung) — weder Erfolg noch Fehler;
+   * darf Mastery/Scheduler NICHT verändern. */
+  | { kind: 'uncertain'; reason: string };
 
 export interface TrainingJudgement {
   /** false = Zug in der Stellung gar nicht legal (defensiv; UI sendet nur legale). */
@@ -120,6 +123,22 @@ export async function judgeTrainingAttempt(
     return { legal: true, playedSan, fenAfter, isTerminal: false, verdict: { kind: 'best' } };
   }
 
+  // R03: Ohne belastbare Ausgangsbewertung kein Urteil — unavailable oder
+  // Platzhalter (scoreCp wäre 0) erzeugen sonst falsche Lapse-Verdikte im
+  // cp-Vergleich (Probe: "45% Verlust" ohne echte Daten).
+  if (!isUsableEval(evalBefore)) {
+    return {
+      legal: true,
+      playedSan,
+      fenAfter,
+      isTerminal: false,
+      verdict: {
+        kind: 'uncertain',
+        reason: 'Ausgangsbewertung nicht belastbar — der Versuch wird weder als Erfolg noch als Fehler gewertet.',
+      },
+    };
+  }
+
   // 2) Terminales Ergebnis zuerst — chess.js beweist Matt/Patt ohne Engine.
   const post = new Chess(fenAfter);
   const beforeWinChance = getPlayerWinChance(evalBefore, userColor);
@@ -139,6 +158,22 @@ export async function judgeTrainingAttempt(
   }
 
   if (post.isStalemate() || post.isInsufficientMaterial() || post.isDraw()) {
+    // R03: Remis relativ zum belegten Besten — wenn der belegte Bestzug
+    // SOFORT mattsetzt (legal, chess.js-nachweisbar), ist Remis eine
+    // Gewinnverspielung, unabhängig von der 90%-Schwelle (Probe: +5.0,
+    // Patt ≈ 86% Gewinnaussicht).
+    if (bestMoveWinsByMate(fenBefore, bestUci, userColor)) {
+      return {
+        legal: true,
+        playedSan,
+        fenAfter,
+        isTerminal: true,
+        verdict: {
+          kind: 'wrong',
+          reason: 'Dein Zug erzwingt sofort Remis, aber es gab einen sofortigen Mattzug — der Gewinn war da.',
+        },
+      };
+    }
     if (clearlyWinning) {
       const what = post.isStalemate() ? 'Patt gesetzt' : 'Remis durch Materialmangel/Regelwerk';
       return {
@@ -303,13 +338,28 @@ function bestUciToSanHint(fen: string, bestUci: string): string {
 async function evaluate(deps: JudgeDeps, fen: string): Promise<EngineEvalResult | null> {
   if (!deps.evaluateAfter) return null;
   try {
-    return await deps.evaluateAfter(fen);
+    const res = await deps.evaluateAfter(fen);
+    // R03: unbelastbare Ergebnisse (unavailable/Platzhalter ohne Tiefe und
+    // Matt) filtern — sonst fließen 0-cp-Garbage in den cp-Vergleich.
+    if (!res || !isUsableEval(res)) return null;
+    return res;
   } catch {
     return null;
   }
 }
 
-/** Ohne Engine-Bewertung niemals ein rotes Fehlerurteil (T07). */
+/** R03: Belastbare Bewertung? Unavailable oder Platzhalter (Tiefe 0, kein Matt) → nein. */
+function isUsableEval(e: EngineEvalResult): boolean {
+  if (!e || e.status === 'unavailable') return false;
+  if (e.actualDepth === 0 && e.mate === undefined) return false;
+  return true;
+}
+
+/**
+ * Ohne belastbare Engine-Bewertung kein Urteil (T07/R03): weder als Fehler
+ * werten (falsche Lapse) noch pauschal als Erfolg akzeptieren —
+ * Technikprobleme dürfen Mastery und Scheduler nicht verändern.
+ */
 function tolerateWithoutEngine(playedSan: string, fenAfter: string): TrainingJudgement {
   return {
     legal: true,
@@ -317,10 +367,27 @@ function tolerateWithoutEngine(playedSan: string, fenAfter: string): TrainingJud
     fenAfter,
     isTerminal: false,
     verdict: {
-      kind: 'accepted',
-      reason: 'Engine-Bewertung nicht verfügbar — ohne Bewertung wird der Versuch nicht als Fehler gewertet.',
+      kind: 'uncertain',
+      reason: 'Engine-Bewertung nicht verfügbar — der Versuch wird weder als Erfolg noch als Fehler gewertet.',
     },
   };
+}
+
+/** R03: Setzt der belegte Bestzug in fenBefore SOFORT matt (legal nachweisbar)? */
+function bestMoveWinsByMate(fen: string, bestUci: string, color: 'w' | 'b'): boolean {
+  if (!bestUci) return false;
+  try {
+    const chess = new Chess(fen);
+    if (chess.turn() !== color) return false;
+    chess.move({
+      from: bestUci.substring(0, 2) as Square,
+      to: bestUci.substring(2, 4) as Square,
+      promotion: bestUci[4] as never,
+    });
+    return chess.isCheckmate();
+  } catch {
+    return false;
+  }
 }
 
 // MATED_SCORE_CP wird hier nicht direkt genutzt, aber als Kontrakt exportiert

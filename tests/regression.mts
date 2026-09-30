@@ -17,8 +17,9 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import type { Chess as ChessInstance } from 'chess.js';
+import type { EngineEvalResult } from '../src/types/chess';
 import type { parsePgnMetadata as ParsePgnMeta, extractMovesFromPgn as ExtractMoves } from '../src/utils/pgn';
-import type { classifyMove as ClassifyMove, formatEval as FormatEval, calculateWinChance as CalcWinChance, terminalEval as TerminalEval } from '../src/utils/analysis';
+import type { classifyMove as ClassifyMove, formatEval as FormatEval, calculateWinChance as CalcWinChance, terminalEval as TerminalEval, legalEngineArrow as LegalEngineArrow } from '../src/utils/analysis';
 import type { writeJsonFileAtomic as WriteJsonAtomic } from '../electron/jsonStore';
 import type { LineAssembler as LineAssemblerType, isValidFen as IsValidFen } from '../electron/uci';
 
@@ -29,11 +30,12 @@ const { parsePgnMetadata, extractMovesFromPgn } = require('../src/utils/pgn') as
   parsePgnMetadata: typeof ParsePgnMeta;
   extractMovesFromPgn: typeof ExtractMoves;
 };
-const { classifyMove, formatEval, calculateWinChance, terminalEval } = require('../src/utils/analysis') as {
+const { classifyMove, formatEval, calculateWinChance, terminalEval, legalEngineArrow } = require('../src/utils/analysis') as {
   classifyMove: typeof ClassifyMove;
   formatEval: typeof FormatEval;
   calculateWinChance: typeof CalcWinChance;
   terminalEval: typeof TerminalEval;
+  legalEngineArrow: typeof LegalEngineArrow;
 };
 const { writeJsonFileAtomic } = require('../electron/jsonStore') as { writeJsonFileAtomic: typeof WriteJsonAtomic };
 const { LineAssembler, isValidFen } = require('../electron/uci') as {
@@ -459,6 +461,80 @@ check(
   t03Calls[1]?.currentFen === t03Game.moves[0].fenAfter &&
     t03Calls[2]?.currentFen === t03Game.moves[1].fenAfter
 );
+
+section('Review-Pfeile: nur Züge aus der sichtbaren Stellung');
+const afterE4 = new Chess();
+afterE4.move('e4');
+const replyArrow = legalEngineArrow(afterE4.fen(), 'e7e5');
+check('Grüner Pfeil zeigt legalen nächsten Zug', replyArrow?.from === 'e7' && replyArrow?.to === 'e5');
+check('Bestzug aus der vorherigen Stellung wird unterdrückt', legalEngineArrow(afterE4.fen(), 'e2e4') === null);
+check('Ungültige oder veraltete Engine-Daten erzeugen keinen Pfeil', legalEngineArrow(afterE4.fen(), 'bad') === null);
+
+// ---------------------------------------------------------------------------
+// R03 — TrainingJudge: unbelastbare Bewertungen erzeugen 'uncertain' statt
+// falscher Verdikte; Remis mit belegtem Matt-Bestzug ist Gewinnverspielung.
+// ---------------------------------------------------------------------------
+const { judgeTrainingAttempt } = require('../src/utils/trainingJudge') as typeof import('../src/utils/trainingJudge');
+
+section('R03 — TrainingJudge: uncertain-Gates + Mate-Nachweis (R03)');
+check('R03: judgeTrainingAttempt ist geladen', typeof judgeTrainingAttempt === 'function');
+
+const R03_PROBE_FEN = '7k/8/5QK1/8/8/8/8/8 w - - 0 1'; // Qf6+Kg6 vs Kh8: Qf7 = patt, Qg7# = Matt
+const R03_BASE_EVAL: EngineEvalResult = {
+  scoreCp: 500,
+  bestMoveUci: 'f6g7',
+  pv: ['f6g7'],
+  depth: 12,
+  actualDepth: 12,
+  bound: 'exact',
+  status: 'complete',
+};
+
+// 1) Ausgangsbewertung unavailable → uncertain (kein Urteil aus 0-cp-Garbage)
+const r03a = await judgeTrainingAttempt(
+  R03_PROBE_FEN,
+  'f6f7',
+  'f6g7',
+  { ...R03_BASE_EVAL, status: 'unavailable', actualDepth: 0, scoreCp: 0 },
+  { evaluateAfter: async () => null },
+);
+check('R03: unavailable-Ausgangsbewertung → uncertain', r03a.verdict.kind === 'uncertain', r03a.verdict);
+
+// 2) evaluateAfter wirft → uncertain (nicht 'accepted', nicht 'wrong')
+let r03ThrowCount = 0;
+const r03b = await judgeTrainingAttempt(
+  // K+R vs K: NICHT insufficient material — sonst greift der Terminal-Remis-
+  // Zweig vor dem cp-Vergleich (KvK wäre dafür die falsche Probe-Stellung).
+  '4k3/8/8/8/8/8/8/4K2R w - - 0 1',
+  'e1e2',
+  'e1f1',
+  R03_BASE_EVAL,
+  {
+    evaluateAfter: async () => {
+      r03ThrowCount += 1;
+      throw new Error('engine down');
+    },
+  },
+);
+check('R03: evaluateAfter-Wurf → uncertain', r03b.verdict.kind === 'uncertain' && r03ThrowCount === 1, r03b.verdict);
+
+// 3) evaluateAfter liefert unavailable → uncertain
+const r03c = await judgeTrainingAttempt(
+  '4k3/8/8/8/8/8/8/4K2R w - - 0 1',
+  'e1e2',
+  'e1f1',
+  R03_BASE_EVAL,
+  { evaluateAfter: async () => ({ ...R03_BASE_EVAL, status: 'unavailable', actualDepth: 0, scoreCp: 0 }) },
+);
+check('R03: unavailable-After-Eval → uncertain', r03c.verdict.kind === 'uncertain', r03c.verdict);
+
+// 4) Audit-Probe: Patt-Zug, belegter Bestzug setzt sofort Matt → 'wrong'
+const r03d = await judgeTrainingAttempt(R03_PROBE_FEN, 'f6f7', 'f6g7', R03_BASE_EVAL, { evaluateAfter: async () => null });
+check('R03: Patt trotz belegtem Matt-in-1 → wrong (Gewinnverspielung)', r03d.verdict.kind === 'wrong', r03d.verdict);
+
+// 5) Rettungs-Remis OHNE belegten Matt-Bestzug bleibt akzeptiert (T07-Vertrag)
+const r03e = await judgeTrainingAttempt('7k/8/6K1/8/8/8/8/5Q2 w - - 0 1', 'f1f7', 'f1f2', R03_BASE_EVAL, { evaluateAfter: async () => null });
+check('R03: Rettungs-Patt ohne Matt-in-1 bleibt accepted', r03e.verdict.kind === 'accepted', r03e.verdict);
 
 // ---------------------------------------------------------------------------
 console.log(`\n════════════════════════════════`);

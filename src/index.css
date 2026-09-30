@@ -1,6 +1,7 @@
 /* ============================================================
    Personal Chess Analyzer — Design System
-   Modern · clean · restrained. Green = the only accent.
+   Modern · clean · restrained. Green = primary accent;
+   move ratings use semantic colors.
    Layout metrics (nav height, board vars, paddings) are
    load-bearing — do not change without re-testing layout.
    ============================================================ */
@@ -24,16 +25,16 @@
   --chess-green-glow: rgba(129, 182, 76, 0.35);
 
   /* Move quality colors */
-  --color-brilliant: #1ba0a8;
-  --color-great: #5c8bb0;
-  --color-best: #81b64c;
-  --color-excellent: #96bc4b;
-  --color-good: #a3a854;
-  --color-book: #d5a450;
-  --color-inaccuracy: #e69d00;
-  --color-mistake: #e66800;
-  --color-blunder: #ca3431;
-  --color-miss: #e04434;
+  --color-brilliant: #117e8a;
+  --color-great: #3e77b7;
+  --color-best: #4d802a;
+  --color-excellent: #9ec863;
+  --color-good: #b0b56a;
+  --color-book: #dfb655;
+  --color-inaccuracy: #f2bb43;
+  --color-mistake: #b95316;
+  --color-blunder: #ce4549;
+  --color-miss: #bf4b58;
 
   /* Text */
   --text-white: #ffffff;
@@ -383,6 +384,31 @@ select {
   flex-shrink: 0;
 }
 
+.board-arrow-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 14px;
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+}
+
+.board-arrow-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.board-arrow-legend i {
+  display: inline-block;
+  width: 13px;
+  height: 3px;
+  border-radius: 2px;
+}
+
+.board-arrow-legend-green { background: #7ac943; }
+.board-arrow-legend-orange { background: #f0a000; }
+
 .right-side-column {
   width: 390px;
   min-width: 340px;
@@ -633,21 +659,22 @@ select {
 /* Move Quality Badge on square */
 .square-quality-badge {
   position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 32px;
-  height: 32px;
+  top: 3px;
+  right: 3px;
+  width: min(38px, 72%);
+  aspect-ratio: 1;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 0.9rem;
+  font-size: clamp(0.78rem, 1.5vw, 1.12rem);
   font-weight: 900;
-  color: #ffffff;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  letter-spacing: -0.04em;
+  line-height: 1;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.48), inset 0 1px 1px rgba(255, 255, 255, 0.3);
   z-index: 5;
-  border: 2px solid #ffffff;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
+  border: 2px solid rgba(255, 255, 255, 0.96);
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.14);
 }
 
 /* Arrows Overlay */
@@ -1085,12 +1112,54 @@ select {
 .quality-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border-radius: 6px;
-  font-size: 0.8rem;
-  font-weight: 700;
-  color: #ffffff;
+  gap: 7px;
+  padding: 5px 10px 5px 7px;
+  border-radius: 8px;
+  font-size: 0.82rem;
+  font-weight: 800;
+  line-height: 1.2;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+  white-space: nowrap;
+}
+
+.quality-pill-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  font-size: 1.12rem;
+  font-weight: 900;
+  line-height: 1;
+}
+
+.review-move-san {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.move-quality-marks {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  margin-left: 4px;
+}
+
+.move-quality-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+  font-size: 0.86rem;
+  font-weight: 900;
+  letter-spacing: -0.05em;
+  line-height: 1;
 }
 
 .training-deck-view {
@@ -1213,6 +1282,8 @@ select {
 
 .training-feedback.success { color: var(--chess-green); background: var(--chess-green-soft); border: 1px solid rgba(129, 182, 76, 0.4); }
 .training-feedback.failure { color: #ff7b78; background: rgba(202, 52, 49, 0.13); border: 1px solid var(--color-blunder); }
+/* R03: Technikproblem — neutral/amber, kein Erfolgs- noch Fehler Ton */
+.training-feedback.uncertain { color: #e0c36a; background: rgba(224, 195, 106, 0.12); border: 1px solid rgba(224, 195, 106, 0.4); }
 
 /* Stockfish-Erklaerung nach Fehlversuch (Fehlerkarten + Trainings-Modal) */
 .training-explanation {
