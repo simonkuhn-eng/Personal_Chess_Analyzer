@@ -67,9 +67,13 @@ export const EvalChart: React.FC<EvalChartProps> = ({ moves, currentPly, onSelec
         viewBox={`0 0 ${width} ${height}`}
         style={{ width: '100%', height: '104px', display: 'block', cursor: 'pointer', overflow: 'visible' }}
         onClick={(e) => {
-          const rect = e.currentTarget.getBoundingClientRect();
-          const clickX = e.clientX - rect.left;
-          const ratio = Math.max(0, Math.min(1, (clickX - padding) / (rect.width - 2 * padding)));
+          // T21: echte SVG-Transformation statt CSS-Pixel-Annahme — viewBox
+          // (430×90) wird in der CSS-Box (height 104px, fluid width)
+          // letterboxed; getScreenCTM mappt exakt zurück in viewBox-Einheiten.
+          const ctm = e.currentTarget.getScreenCTM();
+          if (!ctm) return;
+          const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(ctm.inverse());
+          const ratio = Math.max(0, Math.min(1, (p.x - padding) / (width - 2 * padding)));
           const targetIndex = Math.round(ratio * (moves.length - 1));
           onSelectPly(targetIndex + 1);
         }}

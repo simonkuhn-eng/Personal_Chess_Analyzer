@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { analyzePgnGame, AnalysisCancelledError } from '../utils/analyzeGame';
 import { extractMovesFromPgn, gameFingerprint } from '../utils/pgn';
 import { GameAnalysis } from '../types/chess';
@@ -23,6 +23,14 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
   defaultDepth = 14,
   initialPgn,
 }) => {
+  // T21: Escape schließt den Dialog (gleiches Verhalten wie der X-Button)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
   const [pgnText, setPgnText] = useState(initialPgn || '');
   const [depth, setDepth] = useState<number>(defaultDepth);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -216,7 +224,7 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
 
   return (
     <div className="modal-backdrop">
-      <div className="modal-content" style={{ maxWidth: '620px' }}>
+      <div role="dialog" aria-modal="true" aria-label="PGN importieren" className="modal-content" style={{ maxWidth: '620px' }}>
         {/* Header */}
         <div className="modal-header">
           <h2 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>

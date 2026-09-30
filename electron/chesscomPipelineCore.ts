@@ -63,6 +63,10 @@ export function applyJobPatch(job: PipelineJob, patch: JobPatch, nowMs: number):
   if (patch.failedDelta) job.failedCount += patch.failedDelta;
   if (patch.cursorSet !== undefined) job.cursor = Math.max(0, Math.min(job.games.length, patch.cursorSet));
   if (patch.status) {
+    // T22: unbekannte Status-Werte ignorieren — Renderer-Typen sind keine
+    // Laufzeitvalidierung, die jobs-Datei bleibt schema-konform.
+    const validStatuses: PipelineJobStatus[] = ['queued', 'analyzing', 'saved', 'failed', 'cancelled'];
+    if (!validStatuses.includes(patch.status)) return;
     if (patch.status === 'queued' && job.status !== 'analyzing') {
       // Requeue abgelehnt — Status bleibt.
     } else {

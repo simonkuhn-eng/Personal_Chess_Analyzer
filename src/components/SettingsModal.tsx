@@ -35,6 +35,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (!api?.chesscom.listJobs) return;
     api.chesscom.listJobs().then((data) => setLastSync(data.lastSync || null)).catch(() => undefined);
   }, []);
+  // T21: Escape schließt den Dialog (konsistent mit dem X-Button)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
   const handleRetrySync = async () => {
     const api = window.electronAPI;
     if (!api?.chesscom.createJob || syncBusy) return;
@@ -77,7 +85,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <div className="modal-backdrop">
-      <div className="modal-content" style={{ maxWidth: '600px' }}>
+      <div role="dialog" aria-modal="true" aria-label="Einstellungen" className="modal-content" style={{ maxWidth: '600px' }}>
         <div className="modal-header">
           <h2 className="modal-title">Einstellungen</h2>
           <button className="btn-icon" onClick={onClose}>
@@ -168,7 +176,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 fontSize: '0.9rem',
               }}
             >
-              <option value={12}>Tiefe 12 (Sehr schnell, ca. 5 Sek. pro Partie)</option>
+              <option value={12}>Tiefe 12 (Sehr schnell)</option>
               <option value={14}>Tiefe 14 (Ausgewogen & genau - Empfohlen)</option>
               <option value={18}>Tiefe 18 (Tiefgründige Meister-Analyse)</option>
             </select>

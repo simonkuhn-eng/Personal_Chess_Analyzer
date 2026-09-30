@@ -55,6 +55,14 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
   // Analyse im App-Driver (überlebt Schließen des Modals und App-Neustart).
   const [pipelineBusy, setPipelineBusy] = useState(false);
   const [pipelineMsg, setPipelineMsg] = useState<string | null>(null);
+  // T21: Escape schließt den Dialog (gleiches Verhalten wie der X-Button)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
   const handleBackgroundSync = async () => {
     const api = window.electronAPI;
     if (!api?.chesscom.createJob || pipelineBusy || !username.trim()) return;
@@ -241,7 +249,7 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
 
   return (
     <div className="modal-backdrop">
-      <div className="modal-content" style={{ maxWidth: '640px' }}>
+      <div role="dialog" aria-modal="true" aria-label="chess.com Partien importieren" className="modal-content" style={{ maxWidth: '640px' }}>
         {/* Header */}
         <div className="modal-header">
           <h2 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>

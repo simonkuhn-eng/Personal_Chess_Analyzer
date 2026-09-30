@@ -147,10 +147,24 @@ export const App: React.FC = () => {
     return () => clearInterval(interval);
   }, [isPlaying, currentGame]);
 
+  // T20/T21: Autoplay stoppen bei Tab-/Modalwechsel — läuft sonst hinter
+  // anderem Kontext weiter und erzeugt weitere Engine-Suchen.
+  useEffect(() => {
+    if (activeTab !== 'review' || isImportOpen || isChessComOpen || isSettingsOpen || isTrainingOpen) {
+      if (isPlaying) setIsPlaying(false);
+    }
+  }, [activeTab, isImportOpen, isChessComOpen, isSettingsOpen, isTrainingOpen, isPlaying]);
+
   // Keyboard navigation
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (isImportOpen || isSettingsOpen || isTrainingOpen) return;
+      // T21: Shortcuts nur im richtigen Kontext — alle Modals blockieren,
+      // fokussierte Eingabefelder/Selects ausnehmen, Space nicht mit
+      // Button-Aktion kollidieren lassen.
+      if (isImportOpen || isChessComOpen || isSettingsOpen || isTrainingOpen) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
+      if (target?.tagName === 'BUTTON' && e.key === ' ') return;
       if (activeTab !== 'review' || !currentGame) return;
 
       if (e.key === 'ArrowLeft') {
@@ -171,7 +185,17 @@ export const App: React.FC = () => {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeTab, currentGame, isImportOpen, isSettingsOpen, isTrainingOpen]);
+  }, [activeTab, currentGame, isImportOpen, isChessComOpen, isSettingsOpen, isTrainingOpen]);
+
+  // T20: Refresh bündeln — Batch-Import triggert nicht pro Partie ein volles Re-Read
+  const refreshTimerRef = useRef<number | null>(null);
+  const refreshSoon = () => {
+    if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current);
+    refreshTimerRef.current = window.setTimeout(() => {
+      refreshTimerRef.current = null;
+      void refreshData();
+    }, 700);
+  };
 
   // Handle Game completion from PgnImportModal
   const handleAnalysisComplete = async (analyzedGame: GameAnalysis, closeAfter = true) => {
@@ -200,7 +224,7 @@ export const App: React.FC = () => {
       } catch (err) {
         console.error('Partie konnte nicht gespeichert werden:', err);
       }
-      refreshData();
+      refreshSoon();
     }
   };
 
@@ -338,24 +362,32 @@ export const App: React.FC = () => {
     const api = getElectron();
     if (!api || !currentGame) {
       setTopMoves([]);
+      setTopMovesLoading(false);
       return;
     }
 
+    // T20: 50 schnelle Zugwechsel → keine 50 nutzlosen Suchen: Anfrage erst
+    // 250ms nach dem letzten Positionswechsel stellen (Coalescing), veraltete
+    // Antworten verwerfen (cancelled).
     let cancelled = false;
-    setTopMovesLoading(true);
-    api.engine.evaluateFenMultiPv(currentFen, settings.engineDepth, 3)
-      .then((result: { moves?: Array<{ uci: string; scoreCp: number; mate?: number; pv: string[] }> }) => {
-        if (!cancelled) setTopMoves(result.moves || []);
-      })
-      .catch(() => {
-        if (!cancelled) setTopMoves([]);
-      })
-      .finally(() => {
-        if (!cancelled) setTopMovesLoading(false);
-      });
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      setTopMovesLoading(true);
+      api.engine.evaluateFenMultiPv(currentFen, settings.engineDepth, 3)
+        .then((result: { moves?: Array<{ uci: string; scoreCp: number; mate?: number; pv: string[] }> }) => {
+          if (!cancelled) setTopMoves(result.moves || []);
+        })
+        .catch(() => {
+          if (!cancelled) setTopMoves([]);
+        })
+        .finally(() => {
+          if (!cancelled) setTopMovesLoading(false);
+        });
+    }, 250);
 
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [currentFen, currentGame, settings.engineDepth]);
 

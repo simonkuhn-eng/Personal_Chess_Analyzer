@@ -97,6 +97,31 @@ function createWindow() {
   });
 }
 
+const RENDERER_CSP =
+  // T22: Renderer nur eigene Ressourcen; React-style-Props brauchen
+  // 'unsafe-inline' bei style-src; Dev (Vite-HMR) über ws/localhost; die
+  // chess.com-API läuft im Main-Prozess — der Renderer braucht kein externes Netz.
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: http://localhost:* http://127.0.0.1:*";
+
+app.on('web-contents-created', (_event, contents) => {
+  contents.session.webRequest.onHeadersReceived((details, callback) => {
+    callback({
+      responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [RENDERER_CSP] },
+    });
+  });
+  // T22: Navigation auf eigene Inhalte begrenzen; externe Links bewusst im
+  // Standardbrowser öffnen statt im Electron-Fenster.
+  contents.on('will-navigate', (event, url) => {
+    if (!url.startsWith('file://') && !url.startsWith('http://localhost:') && !url.startsWith('http://127.0.0.1:')) {
+      event.preventDefault();
+    }
+  });
+  contents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('https://')) void shell.openExternal(url);
+    return { action: 'deny' };
+  });
+});
+
 app.whenReady().then(() => {
   // T16: hängengebliebene Pipeline-Analysen beim Start fortsetzen (analyzing → queued)
   resumeStaleJobs();
@@ -220,10 +245,26 @@ ipcMain.handle('chesscom:fetch-profile', async (_, username: string) => {
 // Renderer-Driver (analyzePgnGame nutzt die Renderer-Engine-IPC). Claim ist
 // im Main atomar → keine Doppelanalyse paralleler Trigger.
 ipcMain.handle('chesscom:jobs:list', () => readPipeline());
-ipcMain.handle('chesscom:jobs:create', (_, username: string, daysWindow: number) => createJob(username, daysWindow));
+// T22: Eingabevalidierung vor Verarbeitung — Renderer-Typen ersetzen keine
+// Laufzeitprüfung: Benutzernamen hart begrenzen, Job-IDs als kurze Strings.
+const CHESSCOM_USERNAME_RE = /^[A-Za-z0-9_-]{1,30}$/;
+const isValidJobId = (id: unknown): id is string => typeof id === 'string' && id.length > 0 && id.length <= 64;
+
+ipcMain.handle('chesscom:jobs:create', (_, username: string, daysWindow: number) => {
+  if (typeof username !== 'string' || !CHESSCOM_USERNAME_RE.test(username.trim())) {
+    throw new Error('Ungültiger chess.com-Benutzername (max. 30 Zeichen, Buchstaben/Zahlen/-/_).');
+  }
+  return createJob(username, daysWindow);
+});
 ipcMain.handle('chesscom:jobs:claim', () => claimNextJob());
-ipcMain.handle('chesscom:jobs:mark', (_, id: string, patch: Parameters<typeof markJob>[1]) => markJob(id, patch));
-ipcMain.handle('chesscom:jobs:cancel', (_, id: string) => cancelJob(id));
+ipcMain.handle('chesscom:jobs:mark', (_, id: string, patch: Parameters<typeof markJob>[1]) => {
+  if (!isValidJobId(id)) throw new Error('Ungültige Job-ID.');
+  return markJob(id, patch);
+});
+ipcMain.handle('chesscom:jobs:cancel', (_, id: string) => {
+  if (!isValidJobId(id)) throw new Error('Ungültige Job-ID.');
+  return cancelJob(id);
+});
 
 // IPC Settings Handlers
 ipcMain.handle('settings:get', async () => {
