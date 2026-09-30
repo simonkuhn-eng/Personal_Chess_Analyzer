@@ -1,4 +1,4 @@
-import { MoveQuality, EngineEvalResult } from '../types/chess';
+import { MoveQuality, MoveAnalysis, EngineEvalResult } from '../types/chess';
 import { Chess } from 'chess.js';
 
 /** Pseudo-cp-Wert für Matt am Brett (T03): Endwert, nicht Engine-Aussage. */
@@ -14,8 +14,12 @@ export function terminalEval(chess: Chess): EngineEvalResult | null {
   if (chess.isCheckmate()) {
     // Seite am Zug ist matt → der Gegner hat mattgesetzt
     const winnerIsWhite = chess.turn() === 'b';
+    // R10: Terminaltyp führen — mate 0 = „Matt am Brett“ (Konvention von
+    // formatEval/EvalBar: Richtung über das scoreCp-Vorzeichen), damit die
+    // Anzeige „#“/„−#“ statt ±1000.0 zeigt.
     return {
       scoreCp: winnerIsWhite ? MATED_SCORE_CP : -MATED_SCORE_CP,
+      mate: 0,
       bestMoveUci: '',
       pv: [],
       depth: 0,
@@ -97,6 +101,27 @@ export interface MoveClassification {
   winChanceDrop: number;
   /** Eröffnungstheorie-Name als ZUSATZINFO — unabhängig von quality (T04). */
   openingAnnotation?: string;
+}
+
+/**
+ * Die Buchmarkierung ist unabhängig von der Engine-Zugnote. Im Review steht
+ * bei bekannten Eröffnungszügen das Buchsymbol im Vordergrund; schwere
+ * Fehler bleiben über die gespeicherte quality zusätzlich erkennbar.
+ */
+export function reviewBadgeQuality(move: Pick<MoveAnalysis, 'quality' | 'openingAnnotation'>): MoveQuality {
+  return move.openingAnnotation ? 'book' : move.quality;
+}
+
+/** Show an engine arrow only if its UCI move is legal on the visible board. */
+export function legalEngineArrow(fen: string, uci?: string): { from: string; to: string } | null {
+  if (!uci || !/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(uci)) return null;
+  try {
+    const move = new Chess(fen).moves({ verbose: true })
+      .find(candidate => `${candidate.from}${candidate.to}${candidate.promotion ?? ''}` === uci);
+    return move ? { from: move.from, to: move.to } : null;
+  } catch {
+    return null;
+  }
 }
 
 export function classifyMove(params: ClassifyMoveParams): MoveClassification {

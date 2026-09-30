@@ -173,6 +173,8 @@ const foolTerminal = terminalEval(foolMate);
 check('Narrenmatt wird als terminal erkannt', foolTerminal !== null);
 check('Schwarz hat mattgesetzt → scoreCp negativ (white-POV)', foolTerminal?.scoreCp === -100000, foolTerminal);
 check('Terminal-Eval: bestMoveUci leer, status complete', foolTerminal?.bestMoveUci === '' && foolTerminal?.status === 'complete');
+// R10: der PRODUZENT liefert mate 0 — Anzeige-Kette terminalEval → formatEval zeigt -# (nicht ±1000.0)
+check('R10: Terminal-Eval führt mate 0 → formatEval zeigt -#', foolTerminal?.mate === 0 && formatEval(foolTerminal.scoreCp, foolTerminal.mate) === '-#');
 
 // Win-Chance für terminale Bewertung: Schwarz gewinnt → Weiß ~0%
 check('calculateWinChance(-100000) ≈ 0%', calculateWinChance(-100000) < 0.1);

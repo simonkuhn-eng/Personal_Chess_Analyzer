@@ -628,7 +628,12 @@ export class StockfishEngine {
         // R01-Nachtrag: POV/Richtung muss aus der ERREICHTEN Suchstellung
         // stammen — `fen` ist die Start-FEN, von der aus historyUci gespielt
         // wird; bei gespielter Historie ist die Seite am Zug dort eine andere.
-        isWhiteToMove: (currentFen ?? fen).includes(' w '),
+        // Die Zugrichtung ist aus Start-FEN + Historienlänge eindeutig.
+        // Damit bleibt die POV-Konversion auch dann korrekt, wenn ein älterer
+        // IPC-Aufrufer currentFen nicht weiterreicht.
+        isWhiteToMove: currentFen
+          ? currentFen.includes(' w ')
+          : (fen.includes(' w ') !== (historyUci.length % 2 === 1)),
         scoreCp: 0,
         mate: undefined,
         bestPv: [],

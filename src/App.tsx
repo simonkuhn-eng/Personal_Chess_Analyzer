@@ -16,6 +16,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { TopMovesPanel } from './components/TopMovesPanel';
 import { sounds } from './utils/sound';
 import { analyzePgnGame } from './utils/analyzeGame';
+import { legalEngineArrow, reviewBadgeQuality } from './utils/analysis';
 import {
   Sparkles,
   FolderKanban,
@@ -198,8 +199,21 @@ export const App: React.FC = () => {
   };
 
   // Handle Game completion from PgnImportModal
+  // R11: asynchroner Vertrag — der Save-Erfolg wird abgewartet, BEVOR Dialog
+  // und Status umgestellt werden; bei Save-Fehlern wird geworfen, damit der
+  // Importdialog den Fehler sichtbar macht, keinen Erfolg zählt und der
+  // Archivstand unverändert bleibt (erneuter Save bleibt möglich).
   const handleAnalysisComplete = async (analyzedGame: GameAnalysis, closeAfter = true) => {
-    setCurrentGame(analyzedGame);
+    // Save to local database — kanonisches Ergebnis nutzen: bei Reanalyse
+    // ersetzt die neue Analyse den bestehenden Eintrag (stabile ID, T06);
+    // das zurückgegebene Objekt enthält den konsolidierten createdAt-Zeitpunkt.
+    const api = getElectron();
+    let savedGame = analyzedGame;
+    if (api) {
+      savedGame = await api.db.saveGame(analyzedGame); // Fehler propagieren (R11)
+      refreshSoon();
+    }
+    setCurrentGame(savedGame);
     setCurrentPly(0);
     if (closeAfter) {
       setIsImportOpen(false);
@@ -212,20 +226,6 @@ export const App: React.FC = () => {
       analyzedGame.black.toLowerCase().includes(settings.playerName.toLowerCase()) &&
       !analyzedGame.white.toLowerCase().includes(settings.playerName.toLowerCase());
     setIsFlipped(isUserBlack);
-
-    // Save to local database — kanonisches Ergebnis nutzen: bei Reanalyse
-    // ersetzt die neue Analyse den bestehenden Eintrag (stabile ID, T06);
-    // das zurückgegebene Objekt enthält den konsolidierten createdAt-Zeitpunkt.
-    const api = getElectron();
-    if (api) {
-      try {
-        const saved = await api.db.saveGame(analyzedGame);
-        if (saved) setCurrentGame(saved);
-      } catch (err) {
-        console.error('Partie konnte nicht gespeichert werden:', err);
-      }
-      refreshSoon();
-    }
   };
 
   // T16: chess.com-Pipeline-Driver — persistierte Jobs seriell abarbeiten:
@@ -397,20 +397,18 @@ export const App: React.FC = () => {
     ? {
         from: currentMove.from,
         to: currentMove.to,
-        quality: currentMove.quality,
+        quality: reviewBadgeQuality(currentMove),
+        engineQuality: currentMove.quality,
       }
     : null;
 
-  // Best move arrow
-  const bestMoveArrow =
-    currentMove && currentMove.evalBefore.bestMoveUci
-      ? {
-          from: currentMove.evalBefore.bestMoveUci.substring(0, 2),
-          to: currentMove.evalBefore.bestMoveUci.substring(2, 4),
-        }
-      : null;
-
   const currentPositionEval = currentMove?.evalAfter || currentGame?.moves[0]?.evalBefore;
+  // Das Brett zeigt fenAfter. Der grüne Pfeil muss deshalb aus genau dieser
+  // Stellung stammen (nächster Zug), nicht aus evalBefore des letzten Zugs.
+  const bestMoveArrow = currentGame
+    ? legalEngineArrow(currentFen, currentPositionEval?.bestMoveUci)
+    : null;
+  const lastMoveWasError = currentMove?.quality === 'mistake' || currentMove?.quality === 'blunder';
   const currentScoreCp = currentPositionEval?.scoreCp || 0;
   const currentMate = currentPositionEval?.mate;
 
@@ -520,6 +518,12 @@ export const App: React.FC = () => {
                     <strong>{isFlipped ? currentGame.black : currentGame.white}</strong>
                     <span>{isFlipped ? 'Schwarz' : 'Weiß'}</span>
                   </div>
+                  {(bestMoveArrow || lastMoveWasError) && (
+                    <div className="board-arrow-legend" aria-label="Bedeutung der Pfeile">
+                      {bestMoveArrow && <span><i className="board-arrow-legend-green" aria-hidden="true" /> Grün: bester nächster Zug</span>}
+                      {lastMoveWasError && <span><i className="board-arrow-legend-orange" aria-hidden="true" /> Orange: letzter Zug war ein Fehler</span>}
+                    </div>
+                  )}
                 </div>
               </div>
 

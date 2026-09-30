@@ -1,6 +1,7 @@
 import React from 'react';
 import { GameAnalysis, MoveAnalysis, MoveQuality } from '../types/chess';
-import { formatEval } from '../utils/analysis';
+import { formatEval, reviewBadgeQuality } from '../utils/analysis';
+import { QualityGlyph } from './QualityGlyph';
 import {
   ChevronLeft,
   ChevronRight,
@@ -28,23 +29,47 @@ interface ReviewPanelProps {
 
 const BADGE_CONFIG: Record<
   MoveQuality,
-  { label: string; symbol: string; bg: string; text: string }
+  { label: string; bg: string; text: string }
 > = {
-  brilliant: { label: 'Brillant', symbol: '!!', bg: 'var(--color-brilliant)', text: '#ffffff' },
-  great: { label: 'Großartig', symbol: '!', bg: 'var(--color-great)', text: '#ffffff' },
-  best: { label: 'Bester Zug', symbol: '★', bg: 'var(--color-best)', text: '#ffffff' },
-  excellent: { label: 'Exzellent', symbol: '✓', bg: 'var(--color-excellent)', text: '#ffffff' },
-  good: { label: 'Gut', symbol: '✓', bg: 'var(--color-good)', text: '#ffffff' },
-  book: { label: 'Buch', symbol: '📖', bg: 'var(--color-book)', text: '#ffffff' },
-  inaccuracy: { label: 'Ungenau', symbol: '?!', bg: 'var(--color-inaccuracy)', text: '#ffffff' },
-  mistake: { label: 'Fehler', symbol: '?', bg: 'var(--color-mistake)', text: '#ffffff' },
-  blunder: { label: 'Patzer', symbol: '??', bg: 'var(--color-blunder)', text: '#ffffff' },
-  miss: { label: 'Verpasst', symbol: '✕', bg: 'var(--color-miss)', text: '#ffffff' },
+  brilliant: { label: 'Brillant', bg: 'var(--color-brilliant)', text: '#ffffff' },
+  great: { label: 'Großartig', bg: 'var(--color-great)', text: '#ffffff' },
+  best: { label: 'Bester Zug', bg: 'var(--color-best)', text: '#ffffff' },
+  excellent: { label: 'Exzellent', bg: 'var(--color-excellent)', text: '#203211' },
+  good: { label: 'Gut', bg: 'var(--color-good)', text: '#252a12' },
+  book: { label: 'Buch', bg: 'var(--color-book)', text: '#33240c' },
+  inaccuracy: { label: 'Ungenau', bg: 'var(--color-inaccuracy)', text: '#382706' },
+  mistake: { label: 'Fehler', bg: 'var(--color-mistake)', text: '#ffffff' },
+  blunder: { label: 'Patzer', bg: 'var(--color-blunder)', text: '#ffffff' },
+  miss: { label: 'Verpasst', bg: 'var(--color-miss)', text: '#ffffff' },
 };
 
 // Guard gegen unbekannte Legacy-Qualities (z. B. nach Analyse-Änderungen)
 const FALLBACK_BADGE = BADGE_CONFIG.best;
 const badgeFor = (quality: MoveQuality) => BADGE_CONFIG[quality] ?? FALLBACK_BADGE;
+
+const QualityPill: React.FC<{ quality: MoveQuality }> = ({ quality }) => {
+  const badge = badgeFor(quality);
+  return (
+    <span className="quality-pill" style={{ backgroundColor: badge.bg, color: badge.text }}>
+      <span className="quality-pill-icon"><QualityGlyph quality={quality} /></span>
+      <span>{badge.label}</span>
+    </span>
+  );
+};
+
+const MoveQualityMark: React.FC<{ quality: MoveQuality; title?: string }> = ({ quality, title }) => {
+  const badge = badgeFor(quality);
+  return (
+    <span
+      className="move-quality-mark"
+      style={{ backgroundColor: badge.bg, color: badge.text }}
+      title={title ?? badge.label}
+      aria-label={title ?? badge.label}
+    >
+      <QualityGlyph quality={quality} />
+    </span>
+  );
+};
 
 export const ReviewPanel: React.FC<ReviewPanelProps> = ({
   game,
@@ -144,14 +169,12 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
       <div style={{ padding: '14px 18px', borderBottom: '1px solid #2b2922', background: '#24231e', minHeight: '94px' }}>
         {currentMove ? (
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <span
-                  className="quality-pill"
-                  style={{ backgroundColor: badgeFor(currentMove.quality).bg }}
-                >
-                  {badgeFor(currentMove.quality).symbol} {badgeFor(currentMove.quality).label}
-                </span>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px', marginBottom: '6px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                <QualityPill quality={reviewBadgeQuality(currentMove)} />
+                {currentMove.openingAnnotation && (currentMove.quality === 'mistake' || currentMove.quality === 'blunder') && (
+                  <QualityPill quality={currentMove.quality} />
+                )}
                 <span style={{ fontWeight: 700, fontSize: '0.95rem' }}>
                   {currentMove.moveNumber}.{currentMove.color === 'w' ? '' : '..'}{' '}
                   {currentMove.san}
@@ -163,13 +186,24 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
             </div>
 
             <div style={{ fontSize: '0.82rem', color: '#bcbab4', lineHeight: '1.3' }}>
-              {currentMove.comment}
+              {currentMove.openingAnnotation
+                ? `${currentMove.openingAnnotation}${currentMove.quality === 'mistake' || currentMove.quality === 'blunder' ? ` · ${currentMove.comment || ''}` : ''}`
+                : currentMove.comment}
             </div>
 
-            {currentMove.evalBefore.bestMoveUci && currentMove.quality !== 'best' && currentMove.quality !== 'book' && (
+            {currentMove.evalBefore.bestMoveUci && currentMove.evalBefore.bestMoveUci !== currentMove.uci &&
+              (currentMove.quality === 'mistake' || currentMove.quality === 'blunder' ||
+                (!currentMove.openingAnnotation && currentMove.quality !== 'best' && currentMove.quality !== 'book')) && (
               <div style={{ marginTop: '6px', fontSize: '0.8rem', color: '#81b64c', fontWeight: 600 }}>
-                💡 Bester Zug: {currentMove.evalBefore.bestMoveUci} (
+                💡 Besser vor diesem Zug: {currentMove.evalBefore.bestMoveUci} (
                 {formatEval(currentMove.evalBefore.scoreCp, currentMove.evalBefore.mate)})
+                <button
+                  type="button"
+                  onClick={() => onSelectPly(currentPly - 1)}
+                  style={{ marginLeft: '8px', border: 0, padding: 0, background: 'none', color: 'inherit', font: 'inherit', textDecoration: 'underline', cursor: 'pointer' }}
+                >
+                  Stellung davor zeigen
+                </button>
               </div>
             )}
           </div>
@@ -212,16 +246,12 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
                   }}
                   onClick={() => onSelectPly(moveIdx * 2 + 1)}
                 >
-                  <span>{whiteMove?.san}</span>
+                  <span className="review-move-san">{whiteMove?.san}</span>
                   {whiteMove && (
-                    <span
-                      style={{
-                        fontSize: '0.7rem',
-                        fontWeight: 800,
-                        color: badgeFor(whiteMove.quality).bg,
-                      }}
-                    >
-                      {badgeFor(whiteMove.quality).symbol}
+                    <span className="move-quality-marks">
+                      <MoveQualityMark quality={reviewBadgeQuality(whiteMove)} title={whiteMove.openingAnnotation} />
+                      {whiteMove.openingAnnotation && (whiteMove.quality === 'mistake' || whiteMove.quality === 'blunder')
+                        ? <MoveQualityMark quality={whiteMove.quality} /> : null}
                     </span>
                   )}
                 </div>
@@ -241,16 +271,12 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
                   }}
                   onClick={() => blackMove && onSelectPly(moveIdx * 2 + 2)}
                 >
-                  <span>{blackMove?.san}</span>
+                  <span className="review-move-san">{blackMove?.san}</span>
                   {blackMove && (
-                    <span
-                      style={{
-                        fontSize: '0.7rem',
-                        fontWeight: 800,
-                        color: badgeFor(blackMove.quality).bg,
-                      }}
-                    >
-                      {badgeFor(blackMove.quality).symbol}
+                    <span className="move-quality-marks">
+                      <MoveQualityMark quality={reviewBadgeQuality(blackMove)} title={blackMove.openingAnnotation} />
+                      {blackMove.openingAnnotation && (blackMove.quality === 'mistake' || blackMove.quality === 'blunder')
+                        ? <MoveQualityMark quality={blackMove.quality} /> : null}
                     </span>
                   )}
                 </div>

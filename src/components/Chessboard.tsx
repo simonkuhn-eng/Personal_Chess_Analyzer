@@ -2,6 +2,7 @@ import React, { useEffect, useState, useMemo } from 'react';
 import { Chess, Square, Move } from 'chess.js';
 import { sounds } from '../utils/sound';
 import { MoveQuality } from '../types/chess';
+import { QualityGlyph } from './QualityGlyph';
 
 import wpImg from '../assets/pieces/wp.png';
 import wnImg from '../assets/pieces/wn.png';
@@ -24,7 +25,7 @@ const PIECE_IMAGES: Record<string, string> = {
 interface ChessboardProps {
   fen: string;
   isFlipped?: boolean;
-  lastMove?: { from: string; to: string; quality?: MoveQuality } | null;
+  lastMove?: { from: string; to: string; quality?: MoveQuality; engineQuality?: MoveQuality } | null;
   bestMoveArrow?: { from: string; to: string } | null;
   mistakeMoveArrow?: { from: string; to: string } | null;
   hintSquare?: string | null;
@@ -36,17 +37,17 @@ interface ChessboardProps {
   size?: number;
 }
 
-const QUALITY_ICONS: Record<MoveQuality, { icon: string; color: string }> = {
-  brilliant:  { icon: '!!', color: 'var(--color-brilliant)' },
-  great:      { icon: '!',  color: 'var(--color-great)' },
-  best:       { icon: '★',  color: 'var(--color-best)' },
-  excellent:  { icon: '✓',  color: 'var(--color-excellent)' },
-  good:       { icon: '✓',  color: 'var(--color-good)' },
-  book:       { icon: '📖', color: 'var(--color-book)' },
-  inaccuracy: { icon: '?!', color: 'var(--color-inaccuracy)' },
-  mistake:    { icon: '?',  color: 'var(--color-mistake)' },
-  blunder:    { icon: '??', color: 'var(--color-blunder)' },
-  miss:       { icon: '✕',  color: 'var(--color-miss)' },
+const QUALITY_ICONS: Record<MoveQuality, { color: string; text: string }> = {
+  brilliant:  { color: 'var(--color-brilliant)', text: '#ffffff' },
+  great:      { color: 'var(--color-great)', text: '#ffffff' },
+  best:       { color: 'var(--color-best)', text: '#ffffff' },
+  excellent:  { color: 'var(--color-excellent)', text: '#203211' },
+  good:       { color: 'var(--color-good)', text: '#252a12' },
+  book:       { color: 'var(--color-book)', text: '#33240c' },
+  inaccuracy: { color: 'var(--color-inaccuracy)', text: '#382706' },
+  mistake:    { color: 'var(--color-mistake)', text: '#ffffff' },
+  blunder:    { color: 'var(--color-blunder)', text: '#ffffff' },
+  miss:       { color: 'var(--color-miss)', text: '#ffffff' },
 };
 
 export const Chessboard: React.FC<ChessboardProps> = ({
@@ -367,7 +368,8 @@ export const Chessboard: React.FC<ChessboardProps> = ({
           const pieceKeyProp = isArrivingPiece ? `${square}-from-${animSource}` : square;
 
           const isLastDst = lastMove && lastMove.to === square;
-          const qualityInfo = isLastDst && lastMove.quality ? QUALITY_ICONS[lastMove.quality] : null;
+          const moveQuality = isLastDst ? lastMove?.quality : undefined;
+          const qualityInfo = moveQuality ? QUALITY_ICONS[moveQuality] : null;
 
           return (
             <div
@@ -397,13 +399,13 @@ export const Chessboard: React.FC<ChessboardProps> = ({
 
               {isLegalTarget && !isLegalCapture && <div className="legal-move-dot" />}
 
-              {qualityInfo && (
+              {qualityInfo && moveQuality && (
                 <div
                   className="square-quality-badge"
-                  style={{ backgroundColor: qualityInfo.color }}
+                  style={{ backgroundColor: qualityInfo.color, color: qualityInfo.text }}
                   title={lastMove?.quality}
                 >
-                  {qualityInfo.icon}
+                  <QualityGlyph quality={moveQuality} />
                 </div>
               )}
             </div>
@@ -427,7 +429,7 @@ export const Chessboard: React.FC<ChessboardProps> = ({
           </g>
         )}
 
-        {lastMove && (lastMove.quality === 'blunder' || lastMove.quality === 'mistake') && lastMove.from && lastMove.to && (
+        {lastMove && ((lastMove.engineQuality ?? lastMove.quality) === 'blunder' || (lastMove.engineQuality ?? lastMove.quality) === 'mistake') && lastMove.from && lastMove.to && (
           <g>
             <polyline
               points={getArrowGeometry(lastMove.from, lastMove.to).shaftPoints}

@@ -677,6 +677,34 @@ select {
   text-shadow: 0 1px 1px rgba(0, 0, 0, 0.14);
 }
 
+.quality-glyph {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 1.2em;
+  height: 1.2em;
+  font-family: Arial, Helvetica, sans-serif;
+  font-weight: 900;
+  letter-spacing: 0;
+  line-height: 1;
+  transform: translateY(-0.04em);
+}
+
+.quality-glyph-mistake,
+.quality-glyph-blunder,
+.quality-glyph-inaccuracy {
+  transform: translateY(-0.08em);
+}
+
+.quality-glyph-book { transform: none; }
+
+.quality-glyph-book svg {
+  display: block;
+  width: 1.08em;
+  height: 1.08em;
+  stroke-width: 2.6;
+}
+
 /* Arrows Overlay */
 .arrows-overlay {
   position: absolute;

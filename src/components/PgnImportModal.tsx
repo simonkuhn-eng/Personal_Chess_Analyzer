@@ -7,7 +7,8 @@ import { X, Play, FileText, Loader2, CloudDownload, Ban } from 'lucide-react';
 
 interface PgnImportModalProps {
   onClose: () => void;
-  onAnalysisComplete: (game: GameAnalysis, closeAfter?: boolean) => void;
+  /** R11: asynchroner Vertrag — Save-Erfolg abwarten; Rejection → Dialog zeigt den Fehler sichtbar. */
+  onAnalysisComplete: (game: GameAnalysis, closeAfter?: boolean) => Promise<void> | void;
   defaultPlayerName: string;
   defaultDepth?: number;
   initialPgn?: string;
@@ -72,7 +73,9 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
         () => cancelRef.current,
       );
       setIsAnalyzing(false);
-      onAnalysisComplete(game, true);
+      // R11: Save-Erfolg abwarten — bei Save-Fehler zeigt der Dialog den
+      // Fehler sichtbar (catch), der Dialog bleibt offen (erneuter Save möglich).
+      await onAnalysisComplete(game, true);
     } catch (err: unknown) {
       setIsAnalyzing(false);
       if (err instanceof AnalysisCancelledError) {
