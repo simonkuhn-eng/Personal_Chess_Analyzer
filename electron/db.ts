@@ -68,6 +68,13 @@ interface DbData {
 export class ChessDatabase {
   private filePath: string;
   private data: DbData = { games: [] };
+  /**
+   * R08: Nach fehlgeschlagener Recovery (kaputte DB konnte nicht als .broken
+   * gesichert werden ODER Lesefehler ungeklärter Ursache) Schreibschutz —
+   * Mutationen werden mit sichtbarem Fehler abgewiesen, damit das nächste
+   * save() nicht das ungesicherte Original überschreibt.
+   */
+  private recoveryLock: string | null = null;
 
   constructor() {
     const userDataPath = app.getPath('userData');
@@ -90,6 +97,8 @@ export class ChessDatabase {
       raw = fs.readFileSync(this.filePath, 'utf-8');
     } catch (err) {
       console.error('Error reading database file:', err);
+      // R08: ungeklärter Lesefehler → Schreibschutz, Original bleibt unangetastet
+      this.recoveryLock = 'Datenbank konnte nicht gelesen werden — Schreibschutz aktiv. Bitte Datei prüfen (games_db.json).';
       this.data = { games: [] };
       return;
     }
@@ -110,6 +119,8 @@ export class ChessDatabase {
         );
       } catch (backupErr) {
         console.error('Datenbank beschädigt und Backup fehlgeschlagen — es wird NICHT gespeichert:', backupErr);
+        // R08: Ohne gesicherte Kopie NIEMALS die Originaldatei überschreiben
+        this.recoveryLock = 'Datenbank beschädigt und Sicherung fehlgeschlagen — Schreibschutz aktiv, Original erhalten. Bitte games_db.json manuell sichern/untersuchen.';
       }
       this.data = { games: [] };
       return;
@@ -139,6 +150,8 @@ export class ChessDatabase {
    * (IPC-Handler) propagiert sie an die UI, die sonst fälschlich Erfolg meldet.
    */
   private save() {
+    // R08: Recovery-Lock gilt für ALLE Schreibpfade (auch Dedup beim Load)
+    if (this.recoveryLock) throw new Error(this.recoveryLock);
     writeJsonFileAtomic(this.filePath, this.data);
   }
 
@@ -154,6 +167,7 @@ export class ChessDatabase {
    * Der RAM-Stand wird erst nach erfolgreichem Schreiben übernommen (T05).
    */
   saveGame(game: GameAnalysis): GameAnalysis {
+    if (this.recoveryLock) throw new Error(this.recoveryLock);
     const candidateGames: GameAnalysis[] = [];
     let replacedGame: GameAnalysis | null = null;
     const existingIndex = this.data.games.findIndex((g) => g.id === game.id);
@@ -240,6 +254,7 @@ export class ChessDatabase {
   }
 
   deleteGame(id: string): boolean {
+    if (this.recoveryLock) throw new Error(this.recoveryLock);
     const prevLen = this.data.games.length;
     if (!this.data.games.some((g) => g.id === id)) return false;
     const previous = this.data;

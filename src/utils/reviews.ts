@@ -89,12 +89,15 @@ export function loadReviews(playerName: string): ReviewStore {
   }
 }
 
-export function saveReviews(playerName: string, store: ReviewStore): void {
+export function saveReviews(playerName: string, store: ReviewStore): boolean {
   try {
     localStorage.setItem(reviewsStorageKey(playerName), JSON.stringify(store));
+    return true;
   } catch {
-    // localStorage voll/verfügbar? — Fehler nicht verschlucken lassen? Der
-    // In-Memory-Stand bleibt; beim nächsten Review wird erneut versucht.
+    // R08: Speicherfehler (z.B. QuotaExceededError) NICHT verschlucken —
+    // Rückgabe false, damit Aufrufer (Legacy-Migration!) keine Daten löschen,
+    // deren Migration möglicherweise fehlgeschlagen ist. In-Memory-Stand bleibt.
+    return false;
   }
 }
 

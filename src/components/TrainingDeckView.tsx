@@ -265,11 +265,15 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
     const legacy = readLegacySolvedKeys(SOLVED_STORAGE_KEY);
     if (legacy.length > 0) {
       migrateLegacySolved(next, legacy);
-      saveReviews(targetPlayer, next);
-      try {
-        localStorage.removeItem(SOLVED_STORAGE_KEY);
-      } catch {
-        // Nicht kritisch — migrateLegacySolved überspringt existierende Keys.
+      // R08: Legacy-Key erst löschen, wenn die Migration NACHWEISLICH
+      // persistiert ist — sonst drohen bei Quota-Fehlern beide Stände
+      // zu verschwinden (neuer Store ungespeichert, alter gelöscht).
+      if (saveReviews(targetPlayer, next)) {
+        try {
+          localStorage.removeItem(SOLVED_STORAGE_KEY);
+        } catch {
+          // Nicht kritisch — migrateLegacySolved überspringt existierende Keys.
+        }
       }
     }
     setStore(next);

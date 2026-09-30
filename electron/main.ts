@@ -191,17 +191,19 @@ ipcMain.handle('engine:set-path', async (_, customPath: string) => {
 });
 
 // FEN/Depth/MultiPV an der IPC-Grenze validieren und klemmen (T02/T22).
-ipcMain.handle('engine:evaluate-fen', async (_, fen: unknown, depth?: unknown, historyUci?: unknown) => {
+ipcMain.handle('engine:evaluate-fen', async (_, fen: unknown, depth?: unknown, historyUci?: unknown, currentFen?: unknown) => {
   const d = typeof depth === 'number' && Number.isFinite(depth) ? Math.round(depth) : 14;
   const history = Array.isArray(historyUci) ? (historyUci as string[]) : undefined;
-  return await engine.evaluateFen(fen as string, Math.min(30, Math.max(1, d)), history);
+  const curFen = typeof currentFen === 'string' && currentFen.length > 0 ? currentFen : undefined;
+  return await engine.evaluateFen(fen as string, Math.min(30, Math.max(1, d)), history, curFen);
 });
 
-ipcMain.handle('engine:evaluate-fen-multipv', async (_, fen: unknown, depth?: unknown, multiPv?: unknown, historyUci?: unknown) => {
+ipcMain.handle('engine:evaluate-fen-multipv', async (_, fen: unknown, depth?: unknown, multiPv?: unknown, historyUci?: unknown, currentFen?: unknown) => {
   const d = typeof depth === 'number' && Number.isFinite(depth) ? Math.round(depth) : 14;
   const pv = typeof multiPv === 'number' && Number.isFinite(multiPv) ? Math.round(multiPv) : 3;
   const history = Array.isArray(historyUci) ? (historyUci as string[]) : undefined;
-  return await engine.evaluateFenMultiPv(fen as string, Math.min(30, Math.max(1, d)), Math.min(5, Math.max(1, pv)), history);
+  const curFen = typeof currentFen === 'string' && currentFen.length > 0 ? currentFen : undefined;
+  return await engine.evaluateFenMultiPv(fen as string, Math.min(30, Math.max(1, d)), Math.min(5, Math.max(1, pv)), history, curFen);
 });
 
 // IPC Database Handlers

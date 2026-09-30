@@ -392,12 +392,12 @@ check('T16: leere Pipeline leer', emptyPipelineData().jobs.length === 0);
 // spielen → illegal ab 1.e4, Analyse bricht ab). IPC-Mock zeichnet (fen,
 // history)-Paare auf.
 const { analyzePgnGame } = await import('../src/utils/analyzeGame');
-const t03Calls: Array<{ fen: string; history: string[] }> = [];
+const t03Calls: Array<{ fen: string; history: string[]; currentFen?: string }> = [];
 (globalThis as unknown as { window: unknown }).window = {
   electronAPI: {
     engine: {
-      evaluateFen: async (fen: string, _depth: number, history: string[] | undefined) => {
-        t03Calls.push({ fen, history: [...(history || [])] });
+      evaluateFen: async (fen: string, _depth: number, history: string[] | undefined, currentFen: string | undefined) => {
+        t03Calls.push({ fen, history: [...(history || [])], currentFen });
         return {
           scoreCp: 20,
           bestMoveUci: 'g1f3',
@@ -432,6 +432,11 @@ check(
     t03Calls[3].history[0] === 'e2e4' &&
     t03Calls[3].history[1] === 'e7e5' &&
     t03Calls[3].history[2] === 'g1f3'
+);
+check(
+  'T03-Hotfix/R01: currentFen = erreichte Stellung (POV/Richtung)',
+  t03Calls[1]?.currentFen === t03Game.moves[0].fenAfter &&
+    t03Calls[2]?.currentFen === t03Game.moves[1].fenAfter
 );
 
 // ---------------------------------------------------------------------------

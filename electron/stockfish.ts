@@ -514,21 +514,21 @@ export class StockfishEngine {
   // Öffentliche Such-API (Queue-serialisiert)
   // -------------------------------------------------------------------------
 
-  async evaluateFen(fen: string, depth: number = 14, historyUci?: string[]): Promise<EngineResult> {
-    const task = () => this.evaluateInternal(fen, depth, historyUci, 1);
+  async evaluateFen(fen: string, depth: number = 14, historyUci?: string[], currentFen?: string): Promise<EngineResult> {
+    const task = () => this.evaluateInternal(fen, depth, historyUci, 1, currentFen);
     const result = this.queue.then(task, task);
     this.queue = result.catch(() => undefined);
     return result;
   }
 
-  async evaluateFenMultiPv(fen: string, depth: number = 14, multiPv: number = 3, historyUci?: string[]): Promise<MultiPvResult> {
-    const task = () => this.evaluateInternal(fen, depth, historyUci, multiPv);
+  async evaluateFenMultiPv(fen: string, depth: number = 14, multiPv: number = 3, historyUci?: string[], currentFen?: string): Promise<MultiPvResult> {
+    const task = () => this.evaluateInternal(fen, depth, historyUci, multiPv, currentFen);
     const result = this.queue.then(task, task);
     this.queue = result.catch(() => undefined);
     return result;
   }
 
-  private async evaluateInternal(fen: string, depth: number, historyUci: string[] | undefined, multiPv: number): Promise<MultiPvResult> {
+  private async evaluateInternal(fen: string, depth: number, historyUci: string[] | undefined, multiPv: number, currentFen?: string): Promise<MultiPvResult> {
     const unavailable = (): MultiPvResult => ({
       scoreCp: 0,
       bestMoveUci: '',
@@ -556,10 +556,10 @@ export class StockfishEngine {
 
     const requestedDepth = clampInt(depth, 1, MAX_DEPTH, 14);
     const clampedMultiPv = clampInt(multiPv, 1, MAX_MULTIPV, 3);
-    return this.runSearch(session, fen, requestedDepth, clampedMultiPv, validHistory);
+    return this.runSearch(session, fen, requestedDepth, clampedMultiPv, validHistory, currentFen);
   }
 
-  private runSearch(session: EngineSession, fen: string, requestedDepth: number, multiPv: number, historyUci: string[]): Promise<MultiPvResult> {
+  private runSearch(session: EngineSession, fen: string, requestedDepth: number, multiPv: number, historyUci: string[], currentFen?: string): Promise<MultiPvResult> {
     return new Promise<MultiPvResult>((resolve) => {
       if (this.disposed || session.proc.exitCode !== null || !session.ready) {
         resolve({
@@ -578,7 +578,10 @@ export class StockfishEngine {
       const search: ActiveSearch = {
         requestedDepth,
         multiPv,
-        isWhiteToMove: fen.includes(' w '),
+        // R01-Nachtrag: POV/Richtung muss aus der ERREICHTEN Suchstellung
+        // stammen — `fen` ist die Start-FEN, von der aus historyUci gespielt
+        // wird; bei gespielter Historie ist die Seite am Zug dort eine andere.
+        isWhiteToMove: (currentFen ?? fen).includes(' w '),
         scoreCp: 0,
         mate: undefined,
         bestPv: [],

@@ -72,7 +72,7 @@ export async function analyzePgnGame(
   if (startTerminal) {
     previousEval = startTerminal;
   } else {
-    previousEval = await electronAPI.engine.evaluateFen(rawMoves[0].fenBefore, depth, []);
+    previousEval = await electronAPI.engine.evaluateFen(rawMoves[0].fenBefore, depth, [], rawMoves[0].fenBefore);
     if (previousEval.status === 'unavailable') {
       throw new Error(
         'Stockfish ist nicht verfügbar — die Partie wurde NICHT analysiert. Bitte Engine-Pfad in den Einstellungen prüfen.'
@@ -119,7 +119,10 @@ export async function analyzePgnGame(
       // Vorher wurde fenAfter SELBST gesendet plus History → die Engine
       // sollte die Partie ab der bereits aktuellen Stellung nochmal spielen
       // → illegal ab dem ersten Zug (Analyse bricht nach 1.e4 ab).
-      currentEval = await electronAPI.engine.evaluateFen(rawMoves[0].fenBefore, depth, [...uciHistory]);
+      // R01-Nachtrag: currentFen (erreichte Stellung) für die Weiß/Schwarz-
+      // Perspektive der Engine-Konversion — die Start-FEN allein würde bei
+      // gespielter Historie die falsche Zugrichtung liefern.
+      currentEval = await electronAPI.engine.evaluateFen(rawMoves[0].fenBefore, depth, [...uciHistory], m.fenAfter);
       if (currentEval.status === 'unavailable') {
         throw new Error(
           'Stockfish ist nicht verfügbar — die Partie wurde NICHT analysiert. Bitte Engine-Pfad in den Einstellungen prüfen.'

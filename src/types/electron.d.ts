@@ -36,8 +36,8 @@ export interface ElectronAPI {
     getStatus: () => Promise<{ installed: boolean; path: string; engineName: string; ready: boolean }>;
     openEngineFolder: () => Promise<boolean>;
     setPath: (customPath: string) => Promise<boolean>;
-    evaluateFen: (fen: string, depth?: number, historyUci?: string[]) => Promise<EngineEvalResult>;
-    evaluateFenMultiPv: (fen: string, depth?: number, multiPv?: number, historyUci?: string[]) => Promise<MultiPvResponse>;
+    evaluateFen: (fen: string, depth?: number, historyUci?: string[], currentFen?: string) => Promise<EngineEvalResult>;
+    evaluateFenMultiPv: (fen: string, depth?: number, multiPv?: number, historyUci?: string[], currentFen?: string) => Promise<MultiPvResponse>;
     selectStockfishFile: () => Promise<string | null>;
   };
   db: {
