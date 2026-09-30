@@ -13,7 +13,7 @@ import {
 import { detectOpeningFromFens } from '../src/utils/openingBook';
 import type { MissedIdea } from '../src/types/chess';
 import { writeJsonFileAtomic } from './jsonStore';
-import { isStableGameId } from '../src/utils/pgn';
+import { isStableGameId, sameSourceIdentity, mergePreviousIds } from '../src/utils/pgn';
 
 /**
  * T13: Zeitkontrollen einordnen — die gespeicherte API-Zeitklasse (chess.com
@@ -128,15 +128,36 @@ export class ChessDatabase {
 
     const games: GameAnalysis[] = Array.isArray(parsed?.games) ? parsed.games : [];
     // Dedup: stabile IDs gruppieren nach ID; Legacy-Einträge (Zufalls-IDs aus
-    // der UUID-Ära) nach dem klassischen Fingerabdruck — so werden alte
-    // Duplikate bereinigt, ohne echte Partien zu verschmelzen (T06).
-    const uniqueGames = new Map<string, GameAnalysis>();
+    // der UUID-Ära) nur dann nach dem klassischen Fingerabdruck verschmelzen,
+    // wenn die Quellmetadaten die Identität bestätigen (R07) — sonst werden
+    // beide Partien erhalten statt zu verschmelzen (Zwillingspartien, die
+    // identische Züge an verschiedenen Tagen gespielt haben).
+    const uniqueGames: GameAnalysis[] = [];
+    const indexByKey = new Map<string, number>();
+    let mergedCount = 0;
     for (const game of games) {
-      const key = isStableGameId(game.id) ? `id:${game.id}` : `fp:${this.gameFingerprint(game)}`;
-      uniqueGames.set(key, game);
+      const stable = isStableGameId(game.id);
+      const key = stable ? `id:${game.id}` : `fp:${this.gameFingerprint(game)}`;
+      const existingIndex = indexByKey.get(key);
+      if (existingIndex === undefined) {
+        indexByKey.set(key, uniqueGames.length);
+        uniqueGames.push(game);
+        continue;
+      }
+      const existing = uniqueGames[existingIndex];
+      const sameId = key.startsWith('id:');
+      if (sameId || sameSourceIdentity(existing, game)) {
+        // gleiche stabile ID oder bestätigte Quelle — letzter Stand gewinnt,
+        // frühere IDs bleiben für die Lernschlüssel-Migration zugeordnet (R07)
+        uniqueGames[existingIndex] = { ...game, previousIds: mergePreviousIds(existing, game) };
+        mergedCount++;
+      } else {
+        // R07: Unklarheit oder Widerspruch — erhalten statt verschmelzen
+        uniqueGames.push(game);
+      }
     }
-    this.data = { games: [...uniqueGames.values()] };
-    if (uniqueGames.size !== games.length) {
+    this.data = { games: uniqueGames };
+    if (mergedCount > 0) {
       try {
         this.save();
       } catch (err) {
@@ -173,21 +194,27 @@ export class ChessDatabase {
     const existingIndex = this.data.games.findIndex((g) => g.id === game.id);
     if (existingIndex >= 0) {
       candidateGames.push(...this.data.games);
-      // createdAt (Importzeitpunkt) bleibt bei Reanalyse stabil
-      replacedGame = { ...game, createdAt: this.data.games[existingIndex].createdAt || game.createdAt };
+      // createdAt (Importzeitpunkt) bleibt bei Reanalyse stabil; frühere IDs
+      // bleiben für die Lernschlüssel-Migration zugeordnet (R07)
+      const prev = this.data.games[existingIndex];
+      replacedGame = { ...game, createdAt: prev.createdAt || game.createdAt, previousIds: mergePreviousIds(prev, game) };
       candidateGames[existingIndex] = replacedGame;
     } else {
       const fingerprint = this.gameFingerprint(game);
       // Fingerprint-Fallback nur für Legacy-Einträge: zwei NEUE Partien mit
       // gleicher Zugfolge aber unterschiedlicher ID (unterschiedliches Datum)
-      // dürfen sich nicht gegenseitig überschreiben (T06/F07).
+      // dürfen sich nicht gegenseitig überschreiben (T06/F07). R07: Der schwache
+      // Fingerabdruck allein genügt nicht — die Quellmetadaten müssen die
+      // Identität bestätigen, sonst erhalten statt verschmelzen.
       const duplicateIndex = this.data.games.findIndex((g) => {
         if (isStableGameId(game.id) && isStableGameId(g.id)) return false;
-        return this.gameFingerprint(g) === fingerprint;
+        if (this.gameFingerprint(g) !== fingerprint) return false;
+        return sameSourceIdentity(g, game);
       });
       if (duplicateIndex >= 0) {
         candidateGames.push(...this.data.games);
-        replacedGame = { ...game, createdAt: this.data.games[duplicateIndex].createdAt || game.createdAt };
+        const prev = this.data.games[duplicateIndex];
+        replacedGame = { ...game, createdAt: prev.createdAt || game.createdAt, previousIds: mergePreviousIds(prev, game) };
         candidateGames[duplicateIndex] = replacedGame;
       } else {
         candidateGames.push(game, ...this.data.games); // most recent first
@@ -249,8 +276,30 @@ export class ChessDatabase {
   }
 
   /** Fingerprints aller gespeicherten Partien (Dedup-Abgleich beim chess.com-Import). */
-  getFingerprints(): string[] {
-    return this.data.games.map((g) => this.gameFingerprint(g));
+  /**
+   * R07: Stabile IDs des Bestands — Import-Modals prüfen die Quellidentität
+   * (Partie-ID statt des schwachen Legacy-Fingerabdrucks), damit Zwillings-
+   * partien (gleiche Züge, verschiedenes Datum) nicht mehr vor dem Speichern
+   * ausgesortiert werden.
+   */
+  getStableGameIds(): string[] {
+    return this.data.games.map((g) => g.id).filter(isStableGameId);
+  }
+
+  /**
+   * R07: Explizite ID-Zuordnung für die Lernschlüssel-Migration — jede
+   * frühere ID (previousIds aus Reanalyse/Legacy-Migration) → aktuelle ID.
+   * Ziel ist immer eine stabile ID.
+   */
+  getReviewIdMap(): Record<string, string> {
+    const map: Record<string, string> = {};
+    for (const g of this.data.games) {
+      if (!isStableGameId(g.id) || !g.previousIds) continue;
+      for (const prevId of g.previousIds) {
+        if (prevId && !map[prevId]) map[prevId] = g.id;
+      }
+    }
+    return map;
   }
 
   deleteGame(id: string): boolean {

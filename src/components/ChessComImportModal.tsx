@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChessComGameSummary } from '../types/electron';
 import { GameAnalysis } from '../types/chess';
-import { extractMovesFromPgn, gameFingerprint } from '../utils/pgn';
+import { extractMovesFromPgn, gameFingerprint, parsePgnMetadata } from '../utils/pgn';
 import { analyzePgnGame, AnalysisCancelledError } from '../utils/analyzeGame';
 import { CloudDownload, Loader2, RefreshCcw, X, CheckCircle2, XCircle, ChevronLeft, ChevronRight, Ban } from 'lucide-react';
 
@@ -100,25 +100,31 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
     setResult(null);
     setPhase('idle');
     try {
-      const [games, fingerprints] = await Promise.all([
+      const [games, stableIds] = await Promise.all([
         api.chesscom.fetchGames(name, y, m),
-        api.db.getFingerprints(),
+        api.db.getStableGameIds(),
       ]);
-      const known = new Set(fingerprints);
+      const known = new Set(stableIds);
 
       const mapped: MonthEntry[] = [];
       const seenInBatch = new Set<string>();
       for (const game of games) {
         let uciMoves: string[] = [];
+        let gameId = '';
         try {
           uciMoves = extractMovesFromPgn(game.pgn).map((mv) => mv.uci);
+          // R07: Quellidentität = stabile Partie-ID aus den PGN-Metadaten
+          gameId = parsePgnMetadata(game.pgn).id;
         } catch {
           uciMoves = [];
         }
-        const fp = gameFingerprint(game.white, game.black, uciMoves);
+        // R07: Identität statt schwachem Fingerabdruck — Zwillingspartien
+        // (gleiche Züge, verschiedenes Datum) bleiben im Import; Duplikate im
+        // selben Batch werden per ID erkannt. fp bleibt nur als Anzeige-Detail.
         const analyzable = uciMoves.length > 0;
-        const isNew = analyzable && !known.has(fp) && !seenInBatch.has(fp);
-        seenInBatch.add(fp);
+        const isNew = analyzable && !!gameId && !known.has(gameId) && !seenInBatch.has(gameId);
+        if (gameId) seenInBatch.add(gameId);
+        const fp = gameFingerprint(game.white, game.black, uciMoves);
         mapped.push({ ...game, fp, isNew, selected: isNew, analyzable, moveCount: uciMoves.length });
       }
       if (seq !== loadSeqRef.current) return; // veraltete Antwort — Monat wurde gewechselt

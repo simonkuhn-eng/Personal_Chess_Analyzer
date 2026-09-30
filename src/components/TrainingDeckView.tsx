@@ -18,6 +18,7 @@ import {
   isDue,
   isMastered,
   loadReviews,
+  migrateGameIdKeys,
   migrateLegacySolved,
   readLegacySolvedKeys,
   saveReviews,
@@ -336,6 +337,31 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
       }
     }
     setStore(next);
+  }, [targetPlayer]);
+
+  // R07: Review-Schlüssel an migrierte Partie-IDs anpassen (Legacy-UUID →
+  // stabile ID, Zuordnung über previousIds). Legacy-Keys bleiben bestehen —
+  // nichts wird gelöscht, also nichts zu verlieren; idempotent.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      let idMap: Record<string, string> = {};
+      try {
+        idMap = (await window.electronAPI?.db.getReviewIdMap()) || {};
+      } catch {
+        return; // IPC nicht verfügbar — Migration überspringen
+      }
+      if (cancelled || Object.keys(idMap).length === 0) return;
+      const next = loadReviews(targetPlayer);
+      if (migrateGameIdKeys(next, idMap) > 0) {
+        // false (z. B. Quota) → In-Memory-Stand bleibt; nächster Mount wiederholt
+        saveReviews(targetPlayer, next);
+        setStore(next);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [targetPlayer]);
 
   // T15: Review persistieren (Profil-Namespace) — korrekt ohne Hilfe verlängert

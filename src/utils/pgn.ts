@@ -240,3 +240,44 @@ export function gameFingerprint(white: string, black: string, uciMoves: string[]
   const moves = (uciMoves || []).join(',');
   return [normalize(white), normalize(black), moves || normalize(pgn)].join('|');
 }
+
+/**
+ * R07: Bestätigen zwei Einträge dieselbe QUELLE? Der Legacy-Fingerabdruck
+ * (Spieler + Zugfolge) allein verschmilzt Zwillingspartien (identische Züge
+ * an verschiedenen Tagen). Deshalb: chess.com-Live-ID entscheidet allein;
+ * sonst müssen sich vorhandene Metadaten widerspruchsfrei decken UND das
+ * Datum bestätigen. Kein Beweis = unklar → false (erhalten statt verschmelzen).
+ */
+export function sameSourceIdentity(
+  a: { date?: string; site?: string; result?: string; timeControl?: string },
+  b: { date?: string; site?: string; result?: string; timeControl?: string }
+): boolean {
+  const normalize = (value?: string) => (value || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const liveA = normalize(a.site).match(/chess\.com\/(?:game|games)\/(?:live\/)?(\d+)/);
+  const liveB = normalize(b.site).match(/chess\.com\/(?:game|games)\/(?:live\/)?(\d+)/);
+  if (liveA && liveB) return liveA[1] === liveB[1];
+  let dateConfirmed = false;
+  for (const field of ['date', 'site', 'result', 'timeControl'] as const) {
+    const va = normalize(a[field]);
+    const vb = normalize(b[field]);
+    if (!va || !vb) continue; // einseitig vorhanden — kein Beweis, kein Widerspruch
+    if (va !== vb) return false; // Widerspruch — verschiedene Quellen
+    if (field === 'date') dateConfirmed = true;
+  }
+  return dateConfirmed;
+}
+
+/**
+ * R07: Explizite ID-Zuordnung — beim Ersetzen eines Eintrags (Reanalyse oder
+ * Legacy-Migration) die frühere ID als previousIds am neuen Eintrag
+ * festhalten, damit Lernschlüssel `${alteId}:${ply}` migriert werden können.
+ */
+export function mergePreviousIds(
+  previous: { id: string; previousIds?: string[] },
+  next: { id: string; previousIds?: string[] }
+): string[] | undefined {
+  const merged = new Set<string>([...(previous.previousIds ?? []), ...(next.previousIds ?? [])]);
+  if (previous.id !== next.id) merged.add(previous.id);
+  merged.delete(next.id);
+  return merged.size > 0 ? [...merged] : undefined;
+}

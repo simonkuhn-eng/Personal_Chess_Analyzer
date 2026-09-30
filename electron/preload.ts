@@ -6,8 +6,8 @@ export const electronAPI = {
     getStatus: () => ipcRenderer.invoke('engine:get-status'),
     openEngineFolder: () => ipcRenderer.invoke('engine:open-engine-folder'),
     setPath: (customPath: string) => ipcRenderer.invoke('engine:set-path', customPath),
-    evaluateFen: (fen: string, depth?: number, historyUci?: string[]) => ipcRenderer.invoke('engine:evaluate-fen', fen, depth, historyUci),
-    evaluateFenMultiPv: (fen: string, depth?: number, multiPv?: number, historyUci?: string[]) => ipcRenderer.invoke('engine:evaluate-fen-multipv', fen, depth, multiPv, historyUci),
+    evaluateFen: (fen: string, depth?: number, historyUci?: string[], currentFen?: string) => ipcRenderer.invoke('engine:evaluate-fen', fen, depth, historyUci, currentFen),
+    evaluateFenMultiPv: (fen: string, depth?: number, multiPv?: number, historyUci?: string[], currentFen?: string) => ipcRenderer.invoke('engine:evaluate-fen-multipv', fen, depth, multiPv, historyUci, currentFen),
     selectStockfishFile: () => ipcRenderer.invoke('engine:select-file'),
   },
   db: {
@@ -16,7 +16,8 @@ export const electronAPI = {
     getGame: (id: string) => ipcRenderer.invoke('db:get-game', id),
     deleteGame: (id: string) => ipcRenderer.invoke('db:delete-game', id),
     getPlayerStats: (playerName: string) => ipcRenderer.invoke('db:get-player-stats', playerName),
-    getFingerprints: () => ipcRenderer.invoke('db:get-fingerprints'),
+    getStableGameIds: () => ipcRenderer.invoke('db:get-stable-game-ids'),
+    getReviewIdMap: () => ipcRenderer.invoke('db:get-review-id-map'),
   },
   chesscom: {
     fetchGames: (username: string, year: number, month: number) =>

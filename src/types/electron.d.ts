@@ -46,7 +46,8 @@ export interface ElectronAPI {
     getGame: (id: string) => Promise<GameAnalysis | null>;
     deleteGame: (id: string) => Promise<boolean>;
     getPlayerStats: (playerName: string) => Promise<PlayerStats>;
-    getFingerprints: () => Promise<string[]>;
+    getStableGameIds: () => Promise<string[]>;
+    getReviewIdMap: () => Promise<Record<string, string>>;
   };
   chesscom: {
     fetchGames: (username: string, year: number, month: number) => Promise<ChessComGameSummary[]>;

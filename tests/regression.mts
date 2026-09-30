@@ -301,6 +301,7 @@ const {
   isDue,
   isMastered,
   formatDueIn,
+  migrateGameIdKeys,
   migrateLegacySolved,
 } = require('../src/utils/reviews') as typeof import('../src/utils/reviews');
 
@@ -535,6 +536,24 @@ check('R03: Patt trotz belegtem Matt-in-1 → wrong (Gewinnverspielung)', r03d.v
 // 5) Rettungs-Remis OHNE belegten Matt-Bestzug bleibt akzeptiert (T07-Vertrag)
 const r03e = await judgeTrainingAttempt('7k/8/6K1/8/8/8/8/5Q2 w - - 0 1', 'f1f7', 'f1f2', R03_BASE_EVAL, { evaluateAfter: async () => null });
 check('R03: Rettungs-Patt ohne Matt-in-1 bleibt accepted', r03e.verdict.kind === 'accepted', r03e.verdict);
+
+// ── R07 — Identität: Zwillingspartien + Lernschlüssel-Migration ──
+const { sameSourceIdentity, mergePreviousIds, gameIdentityKey, stableGameId, isStableGameId } = require('../src/utils/pgn') as typeof import('../src/utils/pgn');
+// Verschiedene Tage, identische Züge → verschiedene stabile IDs (Audit-Probe)
+const r07IdA = stableGameId(gameIdentityKey({ white: 'Amy', black: 'Bob', date: '2025.09.01', site: 'Chess.com', result: '1/2-1/2', timeControl: '600', uciMoves: ['e2e4', 'e7e5'] }));
+const r07IdB = stableGameId(gameIdentityKey({ white: 'Amy', black: 'Bob', date: '2025.09.02', site: 'Chess.com', result: '1/2-1/2', timeControl: '600', uciMoves: ['e2e4', 'e7e5'] }));
+check('R07: identische Züge, verschiedene Tage → verschiedene IDs', r07IdA !== r07IdB && isStableGameId(r07IdA) && isStableGameId(r07IdB));
+check('R07: verschiedenes Datum = nicht dieselbe Quelle (erhalten statt verschmelzen)', !sameSourceIdentity({ date: '2025.09.01', result: '1/2-1/2' }, { date: '2025.09.02', result: '1/2-1/2' }));
+check('R07: deckende Metadaten = dieselbe Quelle (Reanalyse ersetzt)', sameSourceIdentity({ date: '2025.09.01', timeControl: '600' }, { date: '2025.09.01', timeControl: '600' }));
+check('R07: chess.com-Live-ID entscheidet allein', sameSourceIdentity({ site: 'chess.com/game/live/111' }, { site: 'chess.com/game/live/111' }) && !sameSourceIdentity({ site: 'chess.com/game/live/111' }, { site: 'chess.com/game/live/222' }));
+check('R07: ohne jeden Beweis unklar → nicht verschmelzen', !sameSourceIdentity({ timeControl: '600' }, { timeControl: '600' }));
+const r07Merged = mergePreviousIds({ id: 'legacy-uuid-1', previousIds: ['legacy-uuid-2'] }, { id: r07IdA });
+check('R07: Legacy-IDs bleiben der neuen ID zugeordnet', JSON.stringify(r07Merged) === JSON.stringify(['legacy-uuid-2', 'legacy-uuid-1']));
+const s7 = mkStore();
+applyReview(s7, 'legacy-uuid-2:3', 'correct', T0);
+const r07IdMap: Record<string, string> = { 'legacy-uuid-1': r07IdA, 'legacy-uuid-2': r07IdA };
+check('R07: Lernschlüssel wandern zur aktuellen ID (Werte erhalten, Legacy-Key bleibt)', migrateGameIdKeys(s7, r07IdMap) === 1 && !!s7.reviews[r07IdA + ':3'] && s7.reviews[r07IdA + ':3'].dueAt === T0 + INTERVALS_MS[1] && !!s7.reviews['legacy-uuid-2:3']);
+check('R07: Migration idempotent', migrateGameIdKeys(s7, r07IdMap) === 0);
 
 // ---------------------------------------------------------------------------
 console.log(`\n════════════════════════════════`);

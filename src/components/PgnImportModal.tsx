@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { analyzePgnGame, AnalysisCancelledError } from '../utils/analyzeGame';
-import { extractMovesFromPgn, gameFingerprint } from '../utils/pgn';
+import { parsePgnMetadata } from '../utils/pgn';
 import { GameAnalysis } from '../types/chess';
 import { ChessComGameSummary } from '../types/electron';
 import { X, Play, FileText, Loader2, CloudDownload, Ban } from 'lucide-react';
@@ -138,20 +138,24 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
 
       // Duplikate entfernen: bereits gespeicherte + doppelte im selben Batch.
       // T17: Parsefehler werden gezählt und angezeigt statt still aussortiert.
-      const existing = new Set(await api.db.getFingerprints());
+      // R07: Quellidentität (stabile Partie-ID) statt des schwachen Legacy-
+      // Fingerabdrucks — Zwillingspartien (gleiche Züge, verschiedenes Datum)
+      // werden nicht mehr vor dem Speichern ausgesortiert.
+      const existing = new Set(await api.db.getStableGameIds());
       const seenInBatch = new Set<string>();
       let unreadable = 0;
       const fresh = recent
         .filter((g) => {
-          let fp = '';
+          let gameId = '';
           try {
-            fp = gameFingerprint(g.white, g.black, extractMovesFromPgn(g.pgn).map((mv) => mv.uci), g.pgn);
+            // R07: Quellidentität = stabile Partie-ID aus den PGN-Metadaten
+            gameId = parsePgnMetadata(g.pgn).id;
           } catch {
             unreadable++;
-            fp = '';
+            gameId = '';
           }
-          if (!fp || existing.has(fp) || seenInBatch.has(fp)) return false;
-          seenInBatch.add(fp);
+          if (!gameId || existing.has(gameId) || seenInBatch.has(gameId)) return false;
+          seenInBatch.add(gameId);
           return true;
         })
         .sort((a, b) => (a.endTime || 0) - (b.endTime || 0)); // älteste zuerst

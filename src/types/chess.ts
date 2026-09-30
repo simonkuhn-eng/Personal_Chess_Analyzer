@@ -96,6 +96,8 @@ export interface GameAnalysis extends GameMetadata {
   moves: MoveAnalysis[];
   /** T03: true, wenn mindestens ein Zug nur Teildaten (Timeout/Crash) hat. */
   analysisPartial?: boolean;
+  /** R07: frühere IDs (Legacy-UUID oder alter Stand), die zu diesem Eintrag migriert wurden — Basis der Lernschlüssel-Migration. */
+  previousIds?: string[];
 }
 
 export interface PlayerStats {

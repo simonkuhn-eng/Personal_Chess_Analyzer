@@ -229,8 +229,12 @@ ipcMain.handle('db:get-player-stats', async (_, playerName: string) => {
   return db.getPlayerStats(playerName);
 });
 
-ipcMain.handle('db:get-fingerprints', async () => {
-  return db.getFingerprints();
+ipcMain.handle('db:get-stable-game-ids', async () => {
+  return db.getStableGameIds();
+});
+
+ipcMain.handle('db:get-review-id-map', async () => {
+  return db.getReviewIdMap();
 });
 
 // IPC Chess.com Handlers

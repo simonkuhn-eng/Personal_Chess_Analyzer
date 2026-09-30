@@ -171,6 +171,30 @@ export function migrateLegacySolved(store: ReviewStore, keys: readonly string[],
   return migrated;
 }
 
+/**
+ * R07: Review-Keys an migrierte Partie-IDs anpassen. Ein Schlüssel
+ * `${legacyId}:${ply}` wird über die explizite ID-Zuordnung (previousIds)
+ * unter der aktuellen Partie-ID gespeichert — Werte bleiben unverändert.
+ * Legacy-Keys bleiben bestehen (nichts wird gelöscht → nichts zu verlieren);
+ * idempotent, Rückgabe: Anzahl übernommener Einträge.
+ */
+export function migrateGameIdKeys(store: ReviewStore, idMap: Record<string, string>): number {
+  let migrated = 0;
+  for (const entry of Object.values(store.reviews)) {
+    const sep = entry.key.lastIndexOf(':');
+    if (sep <= 0) continue;
+    const gameId = entry.key.slice(0, sep);
+    const currentId = idMap[gameId];
+    if (!currentId || currentId === gameId) continue;
+    const newKey = `${currentId}${entry.key.slice(sep)}`;
+    if (!store.reviews[newKey]) {
+      store.reviews[newKey] = { ...entry, key: newKey };
+      migrated++;
+    }
+  }
+  return migrated;
+}
+
 /** Fällig (inkl. überfällig)? Neue Karten (ohne Eintrag) sind immer fällig. */
 export function isDue(entry: ReviewEntry | undefined, nowMs: number = Date.now()): boolean {
   if (!entry) return true;
