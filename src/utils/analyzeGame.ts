@@ -113,7 +113,13 @@ export async function analyzePgnGame(
     if (terminal) {
       currentEval = terminal;
     } else {
-      currentEval = await electronAPI.engine.evaluateFen(m.fenAfter, depth, [...uciHistory]);
+      // T03-Hotfix (interaktive Abnahme): Die Engine bekommt das START-FEN
+      // der Partie + die komplette Zughistorie (position fen <start> moves
+      // ... wie im Kommentar beschrieben) und landet damit exakt auf fenAfter.
+      // Vorher wurde fenAfter SELBST gesendet plus History → die Engine
+      // sollte die Partie ab der bereits aktuellen Stellung nochmal spielen
+      // → illegal ab dem ersten Zug (Analyse bricht nach 1.e4 ab).
+      currentEval = await electronAPI.engine.evaluateFen(rawMoves[0].fenBefore, depth, [...uciHistory]);
       if (currentEval.status === 'unavailable') {
         throw new Error(
           'Stockfish ist nicht verfügbar — die Partie wurde NICHT analysiert. Bitte Engine-Pfad in den Einstellungen prüfen.'

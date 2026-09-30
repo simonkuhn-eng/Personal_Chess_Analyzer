@@ -385,6 +385,56 @@ check('T16: ältester queued-Job zuerst, analyzing bleibt außen', t16Queue?.id 
 check('T16: leere Pipeline leer', emptyPipelineData().jobs.length === 0);
 
 // ---------------------------------------------------------------------------
+// T03-Hotfix-Regression (interaktive Abnahme 2026-09-30): analyzePgnGame muss
+// der Engine das START-FEN der Partie plus kumulative Zughistorie senden
+// (position fen <start> moves ...) — NICHT die aktuelle Stellung plus History
+// (sonst soll die Engine die Partie ab der bereits aktuellen Stellung nochmal
+// spielen → illegal ab 1.e4, Analyse bricht ab). IPC-Mock zeichnet (fen,
+// history)-Paare auf.
+const { analyzePgnGame } = await import('../src/utils/analyzeGame');
+const t03Calls: Array<{ fen: string; history: string[] }> = [];
+(globalThis as unknown as { window: unknown }).window = {
+  electronAPI: {
+    engine: {
+      evaluateFen: async (fen: string, _depth: number, history: string[] | undefined) => {
+        t03Calls.push({ fen, history: [...(history || [])] });
+        return {
+          scoreCp: 20,
+          bestMoveUci: 'g1f3',
+          bestMoveSan: 'Nf3',
+          pv: ['g1f3'],
+          depth: 8,
+          actualDepth: 8,
+          bound: 'exact' as const,
+          status: 'complete' as const,
+        };
+      },
+    },
+  },
+};
+const t03Game = await analyzePgnGame(
+  ['[Event "T03 Hotfix"]', '[White "W"]', '[Black "B"]', '', '1. e4 e5 2. Nf3 *'].join('\n'),
+  8
+);
+check('T03-Hotfix: kurze Partie wird vollständig analysiert', t03Game.moves.length === 3);
+check('T03-Hotfix: Start-Eval ohne History', t03Calls[0]?.history.length === 0);
+check(
+  'T03-Hotfix: Loop-Eval nutzt START-FEN (nicht fenAfter)',
+  t03Calls[1]?.fen === t03Game.moves[0].fenBefore
+);
+check(
+  'T03-Hotfix: History nach 1.e4 = [e2e4]',
+  t03Calls[1]?.history.length === 1 && t03Calls[1].history[0] === 'e2e4'
+);
+check(
+  'T03-Hotfix: History kumuliert korrekt',
+  t03Calls[3]?.history.length === 3 &&
+    t03Calls[3].history[0] === 'e2e4' &&
+    t03Calls[3].history[1] === 'e7e5' &&
+    t03Calls[3].history[2] === 'g1f3'
+);
+
+// ---------------------------------------------------------------------------
 console.log(`\n════════════════════════════════`);
 console.log(`Ergebnis: ${passed} bestanden, ${failed} fehlgeschlagen`);
 console.log(`════════════════════════════════`);
