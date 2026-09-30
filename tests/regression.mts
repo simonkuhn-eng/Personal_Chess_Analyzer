@@ -356,6 +356,8 @@ const {
   applyJobPatch,
   nextQueuedJob,
   emptyPipelineData,
+  mergeDiscoveryIntoPipeline,
+  withinDiscoveryWindow,
 } = require('../electron/chesscomPipelineCore') as typeof import('../electron/chesscomPipelineCore');
 
 const SEP30 = Date.UTC(2026, 8, 30, 12); // 2026-09-30
@@ -363,6 +365,25 @@ const t16Months = monthsForWindow(SEP30, 30);
 check('T16: 30-Tage-Fenster umfasst Sep + Aug 2026', t16Months.length === 2 && t16Months.some((m) => m.year === 2026 && m.month === 9) && t16Months.some((m) => m.year === 2026 && m.month === 8));
 const t16Base = { pgn: '1. e4 e5 2. Nf3 *', white: 'A', black: 'B', result: '*' } as import('../electron/chesscom').ChessComGameSummary;
 check('T16: isSupportedGame nur beendete Standardpartien', isSupportedGame({ ...t16Base, rules: 'chess', endTime: 5 }) && !isSupportedGame({ ...t16Base, rules: 'chess960', endTime: 5 }) && !isSupportedGame({ ...t16Base, rules: 'chess' }));
+// --- R05/R06: Pipeline-Resume + Fensterfilter (pur) ---
+const r05Failed = { id: 'jF', username: 'A', status: 'failed' as const, games: [{ sourceId: 's1', pgn: 'p1' }, { sourceId: 's2', pgn: 'p2' }], cursor: 1, savedCount: 1, failedCount: 0, lastError: 'engine unavailable', createdAt: 1, updatedAt: 2 };
+const r05Data = { version: 1 as const, knownIds: [], jobs: [r05Failed] };
+const r05Merged = mergeDiscoveryIntoPipeline(r05Data, 'a', [{ sourceId: 's3', pgn: 'p3' }], 300);
+check('R05: failed-Job wird wiederaufgenommen (queued, cursor, lastError weg, Append)', r05Merged.created === false && r05Failed.status === 'queued' && r05Failed.lastError === undefined && r05Failed.cursor === 1 && r05Failed.games.length === 3 && r05Failed.games[2].sourceId === 's3' && r05Merged.job === r05Failed);
+const r05SavedJob = { id: 'jS', username: 'B', status: 'saved' as const, games: [], cursor: 0, savedCount: 5, failedCount: 0, createdAt: 1, updatedAt: 2 };
+const r05Data2 = { version: 1 as const, knownIds: [], jobs: [r05SavedJob] };
+const r05Merged2 = mergeDiscoveryIntoPipeline(r05Data2, 'B', [{ sourceId: 'x1', pgn: 'x' }], 400);
+check('R05: nach saved-Job wird neu angelegt (created)', r05Merged2.created === true && r05SavedJob.status === 'saved' && r05Data2.jobs.length === 2);
+const r05Queued = { id: 'jQ', username: 'C', status: 'queued' as const, games: [{ sourceId: 'q1', pgn: 'q' }], cursor: 0, savedCount: 0, failedCount: 0, createdAt: 1, updatedAt: 2 };
+const r05Data3 = { version: 1 as const, knownIds: [], jobs: [r05Queued] };
+const r05Merged3 = mergeDiscoveryIntoPipeline(r05Data3, 'C', [], 500);
+check('R05: aktiver Job wiederverwendet (idempotent)', r05Merged3.created === false && r05Merged3.job === r05Queued && r05Queued.games.length === 1);
+const r05PatchJob = { id: 'jP', username: 'D', status: 'failed' as const, games: [], cursor: 0, savedCount: 0, failedCount: 0, createdAt: 1, updatedAt: 2 };
+applyJobPatch(r05PatchJob, { status: 'queued' }, 300);
+check('R05: applyJobPatch erlaubt failed→queued (expliziter Retry)', r05PatchJob.status === 'queued');
+const r06Fresh = { ...t16Base, rules: 'chess', endTime: SEP30 - 2 * 86_400_000 } as import('../electron/chesscom').ChessComGameSummary;
+const r06Old = { ...t16Base, rules: 'chess', endTime: SEP30 - 10 * 86_400_000 } as import('../electron/chesscom').ChessComGameSummary;
+check('R06: Discovery-Fensterfilter (2 Tage ok bei 30, 10 Tage draußen bei 5)', withinDiscoveryWindow(r06Fresh, SEP30, 30) && !withinDiscoveryWindow(r06Old, SEP30, 5));
 check('T16: sourceIdOf Präferenz uuid → url → hash', sourceIdOf({ ...t16Base, uuid: 'u1' }) === 'uuid:u1' && sourceIdOf({ ...t16Base, url: 'https://x/1' }) === 'url:https://x/1' && sourceIdOf(t16Base).startsWith('hash:'));
 const t16Job = { id: 'j1', username: 'A', status: 'queued' as const, games: [1, 2, 3, 4, 5].map((n) => ({ sourceId: `s${n}`, pgn: `pgn${n}` })), cursor: 0, savedCount: 0, failedCount: 0, createdAt: 1, updatedAt: 1 };
 applyJobPatch(t16Job, { savedDelta: 2, cursorSet: 3, failedDelta: 1 }, 100);

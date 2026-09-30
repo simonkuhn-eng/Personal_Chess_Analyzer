@@ -103,6 +103,8 @@ export class StockfishEngine {
   private sessionGeneration = 0;
   /** Geteilte Initialisierungs-Promise: parallele Aufrufe teilen denselben Handshake (T01). */
   private initPromise: Promise<boolean> | null = null;
+  /** R02: Während eines laufenden Handshakes verwaltete Session (killbar). */
+  private initSession: EngineSession | null = null;
   /** Serialisiert alle UCI-Suchen: nie zwei `go depth` mit gemischten info-Zeilen. */
   private queue: Promise<unknown> = Promise.resolve();
   private disposed = false;
@@ -206,6 +208,24 @@ export class StockfishEngine {
         /* Prozess war bereits tot */
       }
     }
+    // R02: Auch eine NOCH startende Session (laufender Handshake) muss
+    // verworfen werden — dispose()/setPath() dürfen keinen Spawn zurücklassen.
+    const pendingInit = this.initSession;
+    this.initSession = null;
+    if (pendingInit && pendingInit !== session) {
+      pendingInit.ready = false;
+      const hs = pendingInit.handshake;
+      if (hs) {
+        clearTimeout(hs.timer);
+        pendingInit.handshake = null;
+        hs.resolve(false);
+      }
+      try {
+        pendingInit.proc.kill();
+      } catch (e) {
+        /* Prozess war bereits tot */
+      }
+    }
   }
 
   dispose(): void {
@@ -244,7 +264,12 @@ export class StockfishEngine {
           clearTimeout(session.handshake.timer);
           session.handshake = null;
         }
-        if (ok) {
+        // R02: Ein veralteter Initialisierungslauf (zwischenzeitlich durch
+        // restartSession/setPath/dispose ersetzt) darf this.session NIEMALS
+        // werden — sonst überlebt bzw. reanimiert ein verworfener Prozess.
+        const isCurrentInit = this.initSession === session && !this.disposed;
+        if (this.initSession === session) this.initSession = null;
+        if (ok && isCurrentInit) {
           this.session = session;
           this.engineName = session.name;
           resolve(true);
@@ -259,6 +284,7 @@ export class StockfishEngine {
         }
       };
 
+      this.initSession = session;
       session.handshake = { resolve: finish, timer: setTimeout(() => finish(false), INIT_TIMEOUT_MS) };
 
       proc.on('error', () => {

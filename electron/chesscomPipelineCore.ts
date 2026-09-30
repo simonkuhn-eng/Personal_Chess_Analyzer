@@ -67,8 +67,10 @@ export function applyJobPatch(job: PipelineJob, patch: JobPatch, nowMs: number):
     // Laufzeitvalidierung, die jobs-Datei bleibt schema-konform.
     const validStatuses: PipelineJobStatus[] = ['queued', 'analyzing', 'saved', 'failed', 'cancelled'];
     if (!validStatuses.includes(patch.status)) return;
-    if (patch.status === 'queued' && job.status !== 'analyzing') {
-      // Requeue abgelehnt — Status bleibt.
+    if (patch.status === 'queued' && job.status !== 'analyzing' && job.status !== 'failed') {
+      // Requeue abgelehnt (queued/saved/cancelled bleiben) — Status bleibt.
+      // R05: Nur aus 'analyzing' (Driver-Restart) UND 'failed' (expliziter
+      // Retry) darf ein Job zurück in die Warteschlange.
     } else {
       job.status = patch.status;
     }
@@ -106,6 +108,65 @@ export function isSupportedGame(summary: ChessComGameSummary): boolean {
   if (!summary.pgn) return false;
   if (!summary.endTime) return false; // in-progress hat keine end_time
   return true;
+}
+
+/**
+ * R06: Discovery-Fensterfilter — Partien aus überlappenden Grenzmonaten, die
+ * ÄLTER als das gewünschte Zeitfenster sind, werden nicht eingesammelt.
+ * 1 Tag Puffer für Zeitzonen-/Monatsgrenz-Sonderfälle.
+ */
+export function withinDiscoveryWindow(summary: ChessComGameSummary, nowMs: number, daysWindow: number): boolean {
+  if (!summary.endTime) return false; // isSupportedGame filtert das bereits — defensiv
+  return nowMs - summary.endTime <= (daysWindow + 1) * 86_400_000;
+}
+
+/**
+ * R05/R06: Discovery-Ergebnis in den AKTUELLEN Pipeline-Stand mergen (pur,
+ * testbar) — statt einen veralteten Snapshot zurückzuschreiben:
+ * - aktiver ODER fehlgeschlagener Job desselben Spielers wird WIEDERAUFGENOMMEN
+ *   (failed→queued, lastError gelöscht, cursor erhalten, neue Spiele hinten
+ *   angehängt) — die im failed-Job verbliebenen Partien gehen nicht verloren;
+ * - nur abgeschlossene Jobs (saved/cancelled) desselben Spielers führen zu
+ *   einer Neuanlage;
+ * - discovered-Games sind vom Aufrufer bereits gegen den frischen knownIds-
+ *   Stand dedupliziert.
+ */
+export function mergeDiscoveryIntoPipeline(
+  data: PipelineData,
+  cleanName: string,
+  discoveredGames: PipelineJobGame[],
+  nowMs: number,
+): { job: PipelineJob; created: boolean } {
+  const byName = (j: PipelineJob) => j.username.toLowerCase() === cleanName.toLowerCase();
+  const resumable = data.jobs.find(
+    (j) => byName(j) && (j.status === 'queued' || j.status === 'analyzing' || j.status === 'failed'),
+  );
+  if (resumable) {
+    resumable.status = 'queued';
+    resumable.lastError = undefined;
+    const known = new Set(resumable.games.map((g) => g.sourceId));
+    for (const g of discoveredGames) {
+      if (!known.has(g.sourceId)) {
+        resumable.games.push(g);
+        known.add(g.sourceId);
+      }
+    }
+    resumable.updatedAt = nowMs;
+    return { job: resumable, created: false };
+  }
+  const job: PipelineJob = {
+    id: `job_${nowMs.toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+    username: cleanName,
+    status: 'queued',
+    games: [...discoveredGames],
+    cursor: 0,
+    savedCount: 0,
+    failedCount: 0,
+    createdAt: nowMs,
+    updatedAt: nowMs,
+  };
+  data.jobs.push(job);
+  return { job, created: true };
 }
 
 /** Eindeutige Quell-ID VOR der teuren Analyse: uuid → url → Fallback-Hash. */

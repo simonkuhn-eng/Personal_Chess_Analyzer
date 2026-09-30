@@ -14,9 +14,11 @@ import {
   applyJobPatch,
   emptyPipelineData,
   isSupportedGame,
+  mergeDiscoveryIntoPipeline,
   monthsForWindow,
   nextQueuedJob,
   sourceIdOf,
+  withinDiscoveryWindow,
   type JobPatch,
   type PipelineData,
   type PipelineJob,
@@ -56,43 +58,44 @@ export async function createJob(username: string, daysWindow: number): Promise<{
   const cleanName = username.trim();
   if (!cleanName) throw new Error('Kein chess.com-Benutzername angegeben.');
   const days = Math.max(1, Math.min(365, Math.floor(daysWindow) || 30));
-  const data = readPipeline();
-  // Parallele Trigger idempotent: aktiver Job für denselben Spieler wird
-  // wiederverwendet statt doppelt analysiert.
-  const active = data.jobs.find(
-    (job) => job.username.toLowerCase() === cleanName.toLowerCase() && (job.status === 'queued' || job.status === 'analyzing'),
-  );
-  if (active) return { job: active, created: false };
 
+  // R06: Discovery läuft OHNE Pipeline-Schreibzugriff (Netzwerk kann lange
+  // dauern) — währenddessen bleiben Driver-Claims/Patches unangetastet.
   const months = monthsForWindow(Date.now(), days);
-  const known = new Set(data.knownIds);
-  const games: PipelineJobGame[] = [];
+  const knownAtStart = new Set(readPipeline().knownIds);
+  const discovered: PipelineJobGame[] = [];
   for (const { year, month } of months) {
     const summaries = await fetchMonthlyGames(cleanName, year, month);
     for (const summary of summaries) {
       if (!isSupportedGame(summary)) continue;
+      if (!withinDiscoveryWindow(summary, Date.now(), days)) continue; // R06: Grenzmonate — keine zu-alten Partien
       const id = sourceIdOf(summary);
-      if (known.has(id)) continue; // eindeutige Quell-ID VOR der teuren Analyse
-      known.add(id);
-      games.push({ sourceId: id, pgn: summary.pgn });
+      if (knownAtStart.has(id)) continue; // eindeutige Quell-ID VOR der teuren Analyse
+      knownAtStart.add(id);
+      discovered.push({ sourceId: id, pgn: summary.pgn });
     }
   }
 
-  const now = Date.now();
-  const job: PipelineJob = {
-    id: `job_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
-    username: cleanName,
-    status: 'queued',
-    games,
-    cursor: 0,
-    savedCount: 0,
-    failedCount: 0,
-    createdAt: now,
-    updatedAt: now,
-  };
-  data.jobs.push(job);
+  // R05/R06: Merge mit FRISCHEM Stand — diese Sektion ist synchron und damit
+  // event-loop-atomar (kein Lost-Update mehr gegen Driver-Claims/Patches,
+  // die während der Discovery liefen). Fehlgeschlagene Jobs werden
+  // wiederaufgenommen (Resume, cursor erhalten), nicht als Wrack stehen
+  // gelassen und nicht durch eine Neuanlage ersetzt, die die verbliebenen
+  // Partien wegen knownIds nie nachholen könnte.
+  const data = readPipeline();
+  const freshKnown = new Set(data.knownIds);
+  const games = discovered.filter((g) => !freshKnown.has(g.sourceId));
+  // Quell-IDs ab jetzt als bekannt markieren — auch wenn die Analyse später
+  // abbricht (claimNextJob markierte bislang erst beim Claim).
+  for (const g of games) {
+    if (!data.knownIds.includes(g.sourceId)) data.knownIds.push(g.sourceId);
+  }
+  if (data.knownIds.length > KNOWN_IDS_CAP) {
+    data.knownIds = data.knownIds.slice(data.knownIds.length - KNOWN_IDS_CAP);
+  }
+  const merged = mergeDiscoveryIntoPipeline(data, cleanName, games, Date.now());
   writePipeline(data);
-  return { job, created: true };
+  return { job: merged.job, created: merged.created };
 }
 
 /** Genau ein Job pro Claim — kein Doppel-Claim paralleler Driver-Läufe. */
