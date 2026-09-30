@@ -42,7 +42,7 @@ export interface ElectronAPI {
   };
   db: {
     saveGame: (game: GameAnalysis) => Promise<GameAnalysis>;
-    getGames: () => Promise<ArchiveItem[]>;
+    getGames: (playerName?: string) => Promise<ArchiveItem[]>;
     getGame: (id: string) => Promise<GameAnalysis | null>;
     deleteGame: (id: string) => Promise<boolean>;
     getPlayerStats: (playerName: string) => Promise<PlayerStats>;

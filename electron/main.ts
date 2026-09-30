@@ -180,8 +180,10 @@ ipcMain.handle('db:save-game', async (_, game: GameAnalysis) => {
   return db.saveGame(game);
 });
 
+// T13: Fehler-/Patzerzähler zählen nur die eigenen Züge des konfigurierten
+// Spielers (ArchiveView zeigt "Eigene Patzer")
 ipcMain.handle('db:get-games', async () => {
-  return db.getGames();
+  return db.getGames(loadSettings().playerName);
 });
 
 ipcMain.handle('db:get-game', async (_, id: string) => {

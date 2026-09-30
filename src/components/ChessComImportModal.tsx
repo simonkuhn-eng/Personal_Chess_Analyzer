@@ -140,7 +140,13 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
     for (let gi = 0; gi < selected.length; gi++) {
       setGameProgress({ current: gi + 1, total: selected.length });
       try {
-        const analyzed = await analyzePgnGame(selected[gi].pgn, depth, (current, total) =>
+        // T13: gespeicherte chess.com-Zeitklasse als [TimeClass]-Header
+        // injizieren — classifyTimeControl hat timeClass-Vorrang, und die
+        // Identity-Key-Bildung nutzt TimeControl (IDs bleiben unverändert).
+        const entryPgn = selected[gi].timeClass
+          ? `[TimeClass "${selected[gi].timeClass}"]\n${selected[gi].pgn}`
+          : selected[gi].pgn;
+        const analyzed = await analyzePgnGame(entryPgn, depth, (current, total) =>
           setMoveProgress({ current, total })
         );
         last = await api.db.saveGame(analyzed);

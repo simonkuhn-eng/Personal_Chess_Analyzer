@@ -1,5 +1,6 @@
 import { Chess } from 'chess.js';
 import { GameMetadata } from '../types/chess';
+import { detectOpeningFromSanHistory } from './openingBook';
 
 // Standard openings lookup table for common initial move sequences
 const COMMON_OPENINGS: Record<string, { eco: string; name: string }> = {
@@ -50,15 +51,24 @@ export function parsePgnMetadata(pgnText: string): GameMetadata {
   let eco = header['ECO'];
   let openingName = header['Opening'];
 
-  // If opening not in PGN header, match the longest known book prefix.
+  // T12: gemeinsame Eröffnungserkennung — längste passend erreichte benannte
+  // Ankerstellung aus dem Buch (deckungsgleich mit Archiv/Statistik via
+  // detectOpeningFromFens). SAN-Tabelle nur noch als generischer Fallback
+  // für Partien, die keinen Anker erreichen.
   if (!openingName) {
-    const history = chess.history();
-    for (let len = Math.min(10, history.length); len >= 1; len--) {
-      const seq = history.slice(0, len).join(' ');
-      if (COMMON_OPENINGS[seq]) {
-        eco = eco || COMMON_OPENINGS[seq].eco;
-        openingName = COMMON_OPENINGS[seq].name;
-        break;
+    const bookHit = detectOpeningFromSanHistory(chess.history());
+    if (bookHit) {
+      eco = eco || bookHit.eco;
+      openingName = bookHit.name;
+    } else {
+      const history = chess.history();
+      for (let len = Math.min(10, history.length); len >= 1; len--) {
+        const seq = history.slice(0, len).join(' ');
+        if (COMMON_OPENINGS[seq]) {
+          eco = eco || COMMON_OPENINGS[seq].eco;
+          openingName = COMMON_OPENINGS[seq].name;
+          break;
+        }
       }
     }
   }
@@ -79,9 +89,12 @@ export function parsePgnMetadata(pgnText: string): GameMetadata {
     result,
     whiteElo,
     blackElo,
-    eco: eco || 'A00',
+    // T12: fehlenden ECO NICHT als gesichertes A00 behaupten — leer bleibt
+    // leer (UI zeigt dann kein ECO statt eines falschen Codes).
+    eco: eco || '',
     openingName: openingName || 'Standard Opening',
     timeControl: header['TimeControl'] || undefined,
+    timeClass: header['TimeClass'] || undefined,
   };
 }
 

@@ -35,6 +35,93 @@ function applyUci(chess: Chess, uci: string): Move | null {
 export interface MissedIdeaResult {
   idea: MissedIdea;
   bestSan: string;
+  /** T14: true = Motiv nur geometrisch erkannt, Materialgewinn nicht belegt. */
+  heuristic?: boolean;
+}
+
+/**
+ * T13: Exakt normalisierter Spieler-Resolver — 'audit-user' matcht NICHT
+ * 'audit-user-other'; ein leerer Suchname matcht niemanden; Partien ohne den
+ * Zielspieler liefern null (unbekannt bleibt unbekannt — KEINE Weiß-Annahme
+ * für fremde Partien).
+ */
+export function resolvePlayerColor(
+  white: string | undefined,
+  black: string | undefined,
+  target: string
+): 'w' | 'b' | null {
+  const normalize = (value: string | undefined) =>
+    (value || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const t = normalize(target);
+  if (!t) return null;
+  const w = normalize(white);
+  const b = normalize(black);
+  if (w === t && b === t) return 'w'; // degenerierter Fall — konsistent Weiß
+  if (w === t) return 'w';
+  if (b === t) return 'b';
+  return null;
+}
+
+/**
+ * T13: Materialbasierte Endspiel-Heuristik mit dokumentierter Grenze.
+ * Endspiel, wenn (a) keine Damen mehr auf dem Brett sind ODER (b) gesamt
+ * maximal 13 Punkte Nicht-Bauern-Material (ohne Könige) übrig sind. Bewusste
+ * Näherung — "Züge 31+" allein ist keine Endspieldefinition.
+ */
+export function isEndgamePosition(fen: string): boolean {
+  try {
+    const chess = new Chess(fen);
+    let queens = 0;
+    let minorMajor = 0;
+    const board = chess.board();
+    for (const row of board) {
+      for (const sq of row) {
+        if (!sq || sq.type === 'k' || sq.type === 'p') continue;
+        if (sq.type === 'q') queens++;
+        else minorMajor += PIECE_VALUES[sq.type] ?? 0;
+      }
+    }
+    return queens === 0 || minorMajor <= 13;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * T13: Belegbarer Figurenverlust aus der Antwortlinie (evalAfter.pv = beste
+ * Gegnerlinie nach dem Fehlerzug): die erste Eroberung eines eigenen Steins
+ * in der Variante ist der belegte Verlust — statt blind die Bewegte Figur
+ * zu zählen. null = kein belegbarer Verlust (positioneller Fehler,
+ * Königskurzflucht, Angriff ohne sofortiges Material).
+ */
+export function findEvidencedLostPiece(
+  fenAfter: string,
+  replyPv: string[] | undefined,
+  userColor: 'w' | 'b'
+): string | null {
+  if (!replyPv || replyPv.length === 0) return null;
+  let chess: Chess;
+  try {
+    chess = new Chess(fenAfter);
+  } catch {
+    return null;
+  }
+  for (const uci of replyPv.slice(0, 6)) {
+    if (!uci || uci.length < 4) break;
+    let move: Move | null = null;
+    try {
+      move = chess.move({
+        from: uci.slice(0, 2) as Square,
+        to: uci.slice(2, 4) as Square,
+        promotion: uci.slice(4, 5) || undefined,
+      });
+    } catch {
+      break;
+    }
+    if (!move) break;
+    if (move.captured && move.color !== userColor) return move.captured.toLowerCase();
+  }
+  return null;
 }
 
 /**
@@ -44,11 +131,14 @@ export interface MissedIdeaResult {
  * @param fenBefore      Stellung vor dem Fehlerzug
  * @param bestUci        Engine-Bestzug (evalBefore.bestMoveUci)
  * @param playedCaptured piece-Code des vom Fehlerzug geschlagenen Steins (undefined = kein Schlagzug)
+ * @param bestPv         Engine-Variante zum Bestzug (evalBefore.pv) — T14: belegt
+ *                       auch Matt in mehreren Zügen statt nur 1-Zug-Erkennung
  */
 export function classifyMissedIdea(
   fenBefore: string,
   bestUci: string,
-  playedCaptured?: string
+  playedCaptured?: string,
+  bestPv?: string[]
 ): MissedIdeaResult | null {
   let clone: Chess;
   try {
@@ -59,20 +149,34 @@ export function classifyMissedIdea(
   const best = applyUci(clone, bestUci);
   if (!best) return null;
 
-  // 1) Matt
+  // 1) Matt — direkt ODER laut Engine-Variante (T14: Matt in mehreren Zügen
+  //    wird über die PV belegt, nicht nur der sofortige Mattzug erkannt).
   if (clone.isCheckmate()) return { idea: 'mate', bestSan: best.san };
+  if (bestPv && bestPv.length > 0) {
+    const pvMoves = bestPv[0] === bestUci ? bestPv.slice(1) : bestPv;
+    const mateClone = new Chess(fenBefore);
+    if (applyUci(mateClone, bestUci)) {
+      for (const uci of pvMoves) {
+        if (!applyUci(mateClone, uci)) break;
+        if (mateClone.isCheckmate()) return { idea: 'mate', bestSan: best.san };
+      }
+    }
+  }
 
   // 2) Besserer Schlagzug: schlägt der Bestzug mehr Material als der gespielte Zug
   if (best.captured && (!playedCaptured || PIECE_VALUES[best.captured] > PIECE_VALUES[playedCaptured])) {
     return { idea: 'capture', bestSan: best.san };
   }
 
-  // 3) Gabel/Doppelangriff: der gezogene Stein greift >=2 wertvolle feindliche
-  //    Steine an (oder 1 wertvollen Stein + Schach). Hängende Pins zählen mit -
-  //    bewusste Heuristik, wie im Rest der Diagnostik.
+  // 3) Gabel/Doppelangriff (T14: mit Gewinnbeleg): der gezogene Stein greift
+  //    >=2 wertvolle feindliche Steine an (oder 1 wertvollen Stein + Schach).
+  //    Der Materialgewinn gilt als belegt, wenn mindestens ein angegriffenes
+  //    Ziel UNGEDECKT ist; sonst bleibt es eine geometrische Beobachtung und
+  //    wird als heuristisch markiert (UI hängt "(heuristisch)" an).
   const us = best.color;
   const enemy: 'w' | 'b' = us === 'w' ? 'b' : 'w';
   let valuableTargets = 0;
+  let undefendedTargets = 0;
   const board = clone.board();
   for (let r = 0; r < 8; r++) {
     for (let f = 0; f < 8; f++) {
@@ -80,11 +184,14 @@ export function classifyMissedIdea(
       if (!sq || sq.color !== enemy) continue;
       if (sq.type !== 'q' && sq.type !== 'r' && sq.type !== 'b' && sq.type !== 'n') continue;
       const square = 'abcdefgh'[f] + (8 - r);
-      if (clone.attackers(square as Square, us).includes(best.to)) valuableTargets++;
+      if (clone.attackers(square as Square, us).includes(best.to)) {
+        valuableTargets++;
+        if (clone.attackers(square as Square, enemy).length === 0) undefendedTargets++;
+      }
     }
   }
   if (valuableTargets >= 2 || (valuableTargets >= 1 && clone.isCheck())) {
-    return { idea: 'fork', bestSan: best.san };
+    return { idea: 'fork', bestSan: best.san, heuristic: undefendedTargets === 0 };
   }
 
   // 4) Schach (ohne Matt, ohne Materialgewinn)

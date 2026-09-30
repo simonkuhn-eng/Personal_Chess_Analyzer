@@ -12,7 +12,7 @@ export const electronAPI = {
   },
   db: {
     saveGame: (game: GameAnalysis) => ipcRenderer.invoke('db:save-game', game),
-    getGames: () => ipcRenderer.invoke('db:get-games'),
+    getGames: (playerName?: string) => ipcRenderer.invoke('db:get-games', playerName),
     getGame: (id: string) => ipcRenderer.invoke('db:get-game', id),
     deleteGame: (id: string) => ipcRenderer.invoke('db:delete-game', id),
     getPlayerStats: (playerName: string) => ipcRenderer.invoke('db:get-player-stats', playerName),

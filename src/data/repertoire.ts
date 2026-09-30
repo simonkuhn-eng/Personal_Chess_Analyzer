@@ -59,7 +59,7 @@ export const REPERTOIRE_LINES: RepertoireLine[] = [
       {
         atPly: 1,
         uci: 'g8f6',
-        eco: 'D02 — 1...Sf6 statt 1...d5',
+        eco: 'A45 — 1...Sf6 statt 1...d5 (transponiert ins London-System)',
         note: 'Kein Problem: dein Aufbau bleibt identisch (Lf4, e3, Sf3, c3). Zieht Schwarz später ...d5 nach, landest du in deiner Hauptvariante.',
         continuation: ['c1f4', 'e7e6', 'e2e3', 'd7d5', 'g1f3', 'c7c5', 'c2c3', 'b8c6'],
       },
@@ -67,7 +67,7 @@ export const REPERTOIRE_LINES: RepertoireLine[] = [
         atPly: 3,
         uci: 'c7c5',
         eco: 'D00 — Steinitz-Countergambit',
-        note: '2...c5! ist die kritische Antwort (greift d4 an). Empfehlung: 3.dxc5 — Bauer gewinnen, dann normal aufbauen (Sf3, e3, Le2, 0-0). Schwarz bekommt keine ausreichende Kompensation.',
+        note: '2...c5! ist die kritische Antwort (greift d4 an). Empfehlung: 3.dxc5 — Bauer gewinnen, dann normal aufbauen (Sf3, e3, Le2, 0-0).',
         continuation: ['d4c5', 'e7e6', 'g1f3', 'b8c6', 'e2e3', 'g8f6', 'f1e2', 'f8e7'],
       },
       {
@@ -105,27 +105,27 @@ export const REPERTOIRE_LINES: RepertoireLine[] = [
       'Solide Struktur behalten: wenig Raum, aber kaum Schwächen.',
     ],
     mainMoves: ['e2e4', 'c7c6', 'd2d4', 'd7d5', 'b1c3', 'd5e4', 'c3e4', 'c8f5', 'e4g3', 'f5g6'],
-    tabiya: 'Klassische Tabiya erreicht (ECO B18/B19). Plan: ...e6, ...Le7, ...Sd7, ...0-0; der Lg6 wird später über ...h6-...Lh7 aktiv oder getauscht.',
+    tabiya: 'Klassische Tabiya erreicht (ECO B18/B19). Plan: ...e6, ...Le7, dann beide Springer entwickeln (...Sgf6, ...Sbd7) und erst danach ...0-0; der Läufer auf g6 hält ...h6/...Lh7 ggf. nur stand (Rückzug/Erhalt) oder wird getauscht.',
     deviations: [
       {
         atPly: 4,
         uci: 'e4d5',
         eco: 'B13 — Abtausch-Variante',
-        note: '3.exd5 ist auf Amateurlevel die HÄUFIGSTE Antwort! Antwort: 3...cxd5. Danach ruhig entwickeln: Sc6, Sf6, Le7/Lf5, 0-0. Solide Stellung — kein Risiko nötig.',
+        note: '3.exd5 ist eine gängige Antwort. Antwort: 3...cxd5. Danach ruhig entwickeln: Sc6, Sf6, Le7/Lf5, 0-0. Solide Stellung.',
         continuation: ['c6d5', 'c1f4', 'b8c6', 'b1c3', 'g8f6', 'g1f3'],
       },
       {
         atPly: 4,
         uci: 'e4e5',
         eco: 'B12 — Vorstoß-Variante',
-        note: '3.e5 rückt vor. Antwort: 3...Lf5 (der Caro-Läufer raus, BEVOR die Kette steht!). Danach ...e6 und ...c5 greift den e5-Bauern an. Gegen 4.h4 (Tal-Attacke): einfach ...e6 und später ...h6.',
+        note: '3.e5 rückt vor. Antwort: 3...Lf5 (der Caro-Läufer raus, BEVOR die Kette steht!). Danach ...e6 und ...c5 greift d4 an. Gegen 4.h4 (Raumangriff): einfach ...e6 und später ...h6.',
         continuation: ['c8f5', 'b1c3', 'e7e6', 'g1f3', 'c6c5'],
       },
       {
         atPly: 4,
         uci: 'f2f3',
         eco: 'B12 — Maróczy/Fantasy-Variante',
-        note: '3.f3 („Fantasy") ist trickreich, aber unzuverlässig. Bestrafe es: 3...dxe4 4.fxe4 e5! — sofort ins Zentrum. Danach ...Lf5 und ...Sc6, du stehst angenehm.',
+        note: '3.f3 („Fantasy“) ist eine ungewöhnliche Nebenvariante. Klassische Antwort: 3...dxe4 4.fxe4 e5! — sofort ins Zentrum. Danach ...Lf5 und ...Sc6.',
         continuation: ['d5e4', 'f3e4', 'e7e5', 'g1f3', 'e5d4'],
       },
       {
@@ -163,13 +163,13 @@ export const REPERTOIRE_LINES: RepertoireLine[] = [
       'Den Läufer über f5/g6 aktiv entwickeln — identische Ideen wie in der Caro-Kann.',
     ],
     mainMoves: ['d2d4', 'd7d5', 'c2c4', 'c7c6', 'g1f3', 'g8f6', 'b1c3', 'd5c4', 'a2a4', 'c8f5', 'e2e3', 'e7e6', 'f1c4', 'f8b4'],
-    tabiya: 'Slawische Haupt-Tabiya (ECO D17/D18). Plan: ...0-0, ...Sbd7, dann Lxc3-Tausch oder ...b5 und ...Lb7 — solide Struktur, ruhige Stellung.',
+    tabiya: 'Slawische Haupt-Tabiya (ECO D17/D18). Plan: ...e6, ...Sbd7, ...0-0; der Lf5 bleibt aktiv — bietet Weiß Ld3, tauschst du (...Lxd3) und die Struktur bleibt gesund. Mit ...b5 Raum am Damenflügel (bei axb5: ...cxb5).',
     deviations: [
       {
         atPly: 2,
         uci: 'c1f4',
         eco: 'D02 — LONDON-System! (wichtigster Zweig)',
-        note: 'Dein Gegner spielt London (2.Lf4 statt 2.c4) — das wirst du HÄUFIG sehen. Merkregel: entwickle zuerst 2...Lf5 (NICHT erst ...e6!), dann ...e6, ...Sf6, ...Sbd7, ...Le7, 0-0. Bietet Weiß Ld3, tauschst du (...Lxd3).',
+        note: 'Dein Gegner spielt London (2.Lf4 statt 2.c4). Merkregel: entwickle zuerst 2...Lf5 (NICHT erst ...e6 — sonst kommt der Läufer nicht mehr raus), dann ...e6, ...Sf6, ...Sbd7, ...Le7, 0-0. Bietet Weiß Ld3, tauschst du (...Lxd3).',
         continuation: ['c8f5', 'e2e3', 'e7e6', 'g1f3', 'g8f6', 'f1d3', 'f5d3'],
       },
       {
@@ -190,7 +190,7 @@ export const REPERTOIRE_LINES: RepertoireLine[] = [
         atPly: 2,
         uci: 'b1c3',
         eco: 'D10 — 2.Sc3',
-        note: '2.Sc3: antworte 2...Sf6. Achtung: Der Springer auf c3 BLOCKIERT c4 dauerhaft — der Slawen-Aufbau mit ...dxc4 kommt hier nie. Entwickle dich stattdessen wie gegen London: ...Lf5, ...e6, ...c6, ...Sbd7.',
+        note: '2.Sc3: antworte 2...Sf6. Der Springer auf c3 verlegt c2-c4 nur VORÜBERGEHEND — zieht er weg (z. B. Se4 oder Sb5), wird der Slawen-Aufbau mit ...dxc4 wieder möglich. Solange c4 verlegt ist, entwickle dich solide: ...Lf5, ...e6, ...c6, ...Sbd7.',
         continuation: ['g8f6', 'c1f4', 'c8f5', 'e2e3', 'e7e6'],
       },
       {

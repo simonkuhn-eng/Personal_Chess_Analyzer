@@ -8,6 +8,7 @@ import { sounds } from '../utils/sound';
 import { useLinePlayback } from '../hooks/useLinePlayback';
 
 import { explainWrongMove, MoveExplanation } from '../utils/moveExplanation';
+import { judgeTrainingAttempt, TrainingJudgement } from '../utils/trainingJudge';
 
 interface TrainingDeckViewProps {
   games: GameAnalysis[];
@@ -73,6 +74,7 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
   const [queue, setQueue] = useState<string[]>([]);
   const [currentKey, setCurrentKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<'correct' | 'wrong' | null>(null);
+  const [acceptedReason, setAcceptedReason] = useState<string | null>(null);
   const [revealed, setRevealed] = useState(false);
   const [hintVisible, setHintVisible] = useState(false);
   const [lastAttempt, setLastAttempt] = useState<{ from: string; to: string } | null>(null);
@@ -81,6 +83,18 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
   const [lastWrongUci, setLastWrongUci] = useState<string | null>(null);
   const [boardFen, setBoardFen] = useState(START_FEN);
   const [contextMove, setContextMove] = useState<{ from: string; to: string } | null>(null);
+  // T09: checking = Judge/Erklärung läuft; introLock = 1s-Einblendung des
+  // Gegnerzugs — in beiden Phasen ist das Brett NICHT bedienbar.
+  const [checking, setChecking] = useState(false);
+  const [introLock, setIntroLock] = useState(true);
+
+  // T09: Generationszähler gegen späte Promises — Kartewechsel/Advance/Unmount
+  // erhöhen ihn; asynchrone Ergebnisse werden nur bei passender Generation
+  // übernommen.
+  const attemptGenRef = useRef(0);
+  // T09: Auto-Playback höchstens EINMAL pro Versuch — "Zurück zur Stellung"
+  // (playback.reset) darf den Auto-Effekt nicht erneut auslösen.
+  const autoPlaybackGenRef = useRef(-1);
 
   // Nach Loesung: 1s Erfolgsmarkierung halten, bevor die naechste Karte kommt.
   // solvedHoldRef blockiert den Queue-Effekt, der geloeste Karten sonst sofort
@@ -99,10 +113,14 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
   );
   const playback = useLinePlayback(playbackFenStart, playbackLine, 1000);
 
-  // Automatisch abspielen, sobald die Erklärung (mit Widerlegungslinie) da ist
+  // Automatisch abspielen, sobald die Erklärung (mit Widerlegungslinie) da ist —
+  // aber höchstens EINMAL pro Versuch (T09): playback.reset() darf nicht
+  // dieselbe Widerlegung erneut starten.
   useEffect(() => {
     if (!explanation || explanation.refutationLineUci.length === 0 || !lastWrongUci) return;
     if (playback.playing || playback.finished) return;
+    if (autoPlaybackGenRef.current === attemptGenRef.current) return;
+    autoPlaybackGenRef.current = attemptGenRef.current;
     const timer = window.setTimeout(() => playback.start(), 900);
     return () => window.clearTimeout(timer);
   }, [explanation, lastWrongUci, playback.playing, playback.finished, playback.start]);
@@ -113,23 +131,37 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
     const previousMove = moveIndex > 0 ? currentCard.game.moves[moveIndex - 1] : undefined;
     let timer: number | undefined;
 
+    // T09: neuer Versuch → neue Generation; laufende Judge-/Erklär-Promises
+    // werden damit ungültig. Playback explizit zurücksetzen (auch bei
+    // identischer Ausgangs-FEN zweier Karten).
+    attemptGenRef.current += 1;
+    autoPlaybackGenRef.current = -1;
+    playback.reset();
+
     setLastAttempt(null);
     setContextMove(null);
     setExplanation(null);
     setExplanationLoading(false);
     setLastWrongUci(null);
+    setChecking(false);
     setBoardFen(previousMove?.fenBefore || currentCard.move.fenBefore);
 
     if (previousMove) {
+      // 1s-Einblendung des vorigen Gegnerzugs: Brett in dieser Zeit gesperrt (T09).
+      setIntroLock(true);
       timer = window.setTimeout(() => {
         setBoardFen(currentCard.move.fenBefore);
         setContextMove({ from: previousMove.from, to: previousMove.to });
+        setIntroLock(false);
       }, 1000);
+    } else {
+      setIntroLock(false);
     }
 
     return () => {
       if (timer !== undefined) window.clearTimeout(timer);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentKey, currentCard?.key]);
 
   useEffect(() => {
@@ -159,6 +191,8 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
   useEffect(() => {
     return () => {
       if (advanceTimerRef.current !== undefined) window.clearTimeout(advanceTimerRef.current);
+      // T09: Unmount invalidiert in-flight Judge-/Erklär-Promises.
+      attemptGenRef.current += 1;
     };
   }, []);
 
@@ -177,34 +211,36 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
       window.clearTimeout(advanceTimerRef.current);
       advanceTimerRef.current = undefined;
     }
+    attemptGenRef.current += 1;
     setCurrentKey(null);
     setFeedback(null);
+    setAcceptedReason(null);
     setRevealed(false);
     setHintVisible(false);
     setLastAttempt(null);
   };
 
-  const handleMove = (move: { from: string; to: string; promotion?: string }) => {
-    if (!currentCard || feedback === 'correct') return;
-    const playedUci = move.from + move.to + (move.promotion || '');
-    const bestUci = currentCard.move.evalBefore.bestMoveUci;
-    const correct = playedUci === bestUci || (move.from === bestUci.substring(0, 2) && move.to === bestUci.substring(2, 4));
-    setLastAttempt({ from: move.from, to: move.to });
-    if (correct) {
+  const evaluateAfter = (fen: string) =>
+    (window.electronAPI?.engine?.evaluateFen
+      ? window.electronAPI.engine.evaluateFen(fen, 12)
+      : Promise.resolve(null));
+
+  // T07: Schachliche Bewertung statt reiner UCI-Vergleichs — gleichwertige
+  // Alternativen (Matts, Retter-Remis, Toleranzzüge) werden akzeptiert.
+  const applyJudgement = (judgement: TrainingJudgement, playedUci: string) => {
+    if (!currentCard) return;
+    setChecking(false);
+    if (judgement.verdict.kind === 'best' || judgement.verdict.kind === 'accepted') {
       // Zug real auf dem Brett ausfuehren: Figur zieht/schlaegt mit der
       // gewoehnlichen Slide-Animation (lastAttempt + neues FEN), statt nur
-      // einen Pfeil zu zeigen.
-      try {
-        const played = new Chess(currentCard.move.fenBefore);
-        played.move({ from: move.from, to: move.to, promotion: move.promotion || 'q' });
-        setBoardFen(played.fen());
-      } catch {
-        /* Fallback: Stellung bleibt, Pfeil-Markierung reicht */
-      }
+      // einen Pfeil zu zeigen. WICHTIG: vollständige UCI inkl. gewählter
+      // Umwandlungsfigur (T07/T08).
+      if (judgement.fenAfter) setBoardFen(judgement.fenAfter);
       const nextSolved = new Set(solvedKeys);
       nextSolved.add(currentCard.key);
       persistSolved(nextSolved);
       setFeedback('correct');
+      setAcceptedReason(judgement.verdict.kind === 'accepted' ? judgement.verdict.reason : null);
       sounds.playSuccess();
       solvedHoldRef.current = true;
       // 1s gruen halten, dann automatisch zur naechsten Karte
@@ -219,18 +255,55 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
       sounds.playBlunder();
       setLastWrongUci(playedUci);
       // Erklärung per Stockfish nachschieben: warum ist der Versuch schlecht,
-      // warum ist der Erwartungszug besser?
+      // warum ist der Erwartungszug besser? (generationsgebunden + .catch, T09)
+      const gen = attemptGenRef.current;
       setExplanation(null);
       setExplanationLoading(true);
       void explainWrongMove(
         currentCard.move.fenBefore,
         playedUci,
-        bestUci,
+        currentCard.move.evalBefore.bestMoveUci,
         currentCard.move.evalBefore
       )
-        .then((result) => setExplanation(result))
-        .finally(() => setExplanationLoading(false));
+        .then((result) => {
+          if (attemptGenRef.current !== gen) return;
+          setExplanation(result);
+        })
+        .catch(() => {
+          if (attemptGenRef.current !== gen) return;
+          setExplanation(null);
+        })
+        .finally(() => {
+          if (attemptGenRef.current !== gen) return;
+          setExplanationLoading(false);
+        });
     }
+  };
+
+  const handleMove = (move: { from: string; to: string; promotion?: string }) => {
+    // T09: während Prüfung, Intro-Einblendung, Feedback oder Playback keine
+    // weiteren Versuche.
+    if (!currentCard || feedback !== null || checking || introLock || playback.active) return;
+    const playedUci = (move.from + move.to + (move.promotion || '')).toLowerCase();
+    setLastAttempt({ from: move.from, to: move.to });
+    setChecking(true);
+    const gen = attemptGenRef.current;
+    judgeTrainingAttempt(
+      currentCard.move.fenBefore,
+      playedUci,
+      currentCard.move.evalBefore.bestMoveUci,
+      currentCard.move.evalBefore,
+      { evaluateAfter }
+    )
+      .then((judgement) => {
+        if (attemptGenRef.current !== gen) return; // Karte gewechselt — verwerfen
+        applyJudgement(judgement, playedUci);
+      })
+      .catch(() => {
+        // T09: kein unhandled rejection — ehrlich ohne Urteil weitermachen.
+        if (attemptGenRef.current !== gen) return;
+        setChecking(false);
+      });
   };
 
   const resetSolved = () => {
@@ -298,7 +371,7 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
             fen={displayFen}
             isFlipped={move.color === 'b'}
             onMove={handleMove}
-            interactive={feedback !== 'correct' && !showPlayback}
+            interactive={feedback === null && !checking && !introLock && !showPlayback}
             hintSquare={!showPlayback && hintVisible ? bestMoveFrom : null}
             bestMoveArrow={showPlayback ? null : bestArrow}
             mistakeMoveArrow={showPlayback ? null : playedArrow}
@@ -317,7 +390,9 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
             <div><span>Verlust</span><strong>{move.winChanceDrop.toFixed(1)}%</strong></div>
           </div>
 
-          {feedback === 'correct' && <div className="training-feedback success"><CheckCircle2 size={20} /> Richtig. Diese Karte wurde als gelöst markiert.</div>}
+          {feedback === 'correct' && (
+            <div className="training-feedback success"><CheckCircle2 size={20} /> {acceptedReason || 'Richtig.'} Diese Karte wurde als gelöst markiert.</div>
+          )}
           {feedback === 'wrong' && <div className="training-feedback failure"><AlertCircle size={20} /> Noch nicht. Die Karte bleibt im Stapel und kommt später wieder.</div>}
 
           {feedback === 'wrong' && (

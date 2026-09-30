@@ -83,6 +83,8 @@ export interface GameMetadata {
   eco?: string;
   openingName?: string;
   timeControl?: string;
+  /** T13: API-Zeitklasse (chess.com time_class) — Vorrang vor Ableitung aus TimeControl. */
+  timeClass?: string;
 }
 
 export interface GameAnalysis extends GameMetadata {
@@ -118,6 +120,8 @@ export interface PlayerStats {
     b: number;
     r: number;
     q: number;
+    /** T13: Königszugfehler ohne belegbaren Figurenverlust (z. B. mattgefährdende Königsflucht). */
+    k: number;
   };
   openingsStats: {
     name: string;
@@ -135,6 +139,8 @@ export interface PlayerStats {
   }[];
   accuracyHistory: {
     date?: string;
+    /** T13: UTC-Zeitstempel der Partie (end_time/Import) — sortiert gleiche Tage deterministisch. */
+    createdAt?: string;
     accuracy: number;
     result: string;
     win: boolean;
@@ -168,6 +174,8 @@ export interface PlayerStats {
       bestSan: string;
       moveNumber: number;
       idea: MissedIdea;
+      /** T14: true = Motiv nur geometrisch erkannt (UI hängt "(heuristisch)" an). */
+      heuristic?: boolean;
       winChanceDrop: number;
       date?: string;
       openingName?: string;
@@ -185,6 +193,10 @@ export interface PlayerStats {
     variation: string;
     games: number;
     blunders: number;
+    /** T13: Fehler je Partie — relative Belastung statt absoluter Zahl. */
+    blundersPerGame: number;
+    /** T13: Fehler in der Eröffnungsphase (max. Zug 10, nicht Endspiel) getrennt. */
+    openingPhaseBlunders: number;
     avgAccuracy: number;
   }[];
 }

@@ -54,7 +54,17 @@ function safeFen(chess: Chess) {
 
 function loadMastery(): Record<string, number> {
   try {
-    return JSON.parse(localStorage.getItem(MASTERY_STORAGE_KEY) || '{}');
+    const raw = JSON.parse(localStorage.getItem(MASTERY_STORAGE_KEY) || '{}');
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    // T11: Persistierte Zahlen validieren — kaputte Werte (z. B. negative oder
+    // nicht-numerische Zähler) würden `'●'.repeat(count)` crashen lassen.
+    const clean: Record<string, number> = {};
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+      if (typeof key !== 'string' || key.length === 0) continue;
+      if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > MASTERY_TARGET) continue;
+      clean[key] = value;
+    }
+    return clean;
   } catch {
     return {};
   }
@@ -89,6 +99,15 @@ export const OpeningTrainerView: React.FC = () => {
   const [evalCp, setEvalCp] = useState<number | null>(null);
   const [evalMate, setEvalMate] = useState<number | undefined>(undefined);
   const [gameOverText, setGameOverText] = useState<string | null>(null);
+  // T11: Länge des AKTUELLEN Plans (Hauptlinie oder nach Abweichung deren
+  // Fortsetzung) — der Fortschrittsbalken vergleicht nicht mehr die variable
+  // Zweiglänge mit der festen Hauptlinienlänge.
+  const [planTotal, setPlanTotal] = useState(0);
+  // T10: Neustart-Zähler fürs Freispiel — "Neue Partie starten" muss den
+  // Auto-Start-Effekt erneut auslösen (der hängt nicht an Modus/Linie).
+  const [freePlayRestartGen, setFreePlayRestartGen] = useState(0);
+  // T11: Hinweise verhindern den unabhängigen Meisterschaftspunkt.
+  const usedHintRef = useRef(false);
 
   const chessRef = useRef<Chess>(new Chess());
   const busyRef = useRef(false);
@@ -114,8 +133,13 @@ export const OpeningTrainerView: React.FC = () => {
     }
   }, []);
 
-  // Aufräumen beim Verlassen der View.
-  useEffect(() => clearDelay, [clearDelay]);
+  // Aufräumen beim Verlassen der View: laufende Engine-Jobs invalidieren (T10).
+  useEffect(() => {
+    return () => {
+      clearDelay();
+      boardGenRef.current += 1;
+    };
+  }, [clearDelay]);
 
   const isUserTurn = useMemo(() => {
     try {
@@ -128,22 +152,24 @@ export const OpeningTrainerView: React.FC = () => {
   }, [fen, line.color]);
 
   const expectedMove = isUserTurn && queue.length > 0 && mode !== 'frei' ? queue[0] : null;
-  const totalPlies = mode === 'frei' ? 0 : (line.mainMoves.length as number);
+  // T11: Fortschritt gegen den AKTUELLEN Plan (Hauptlinienlänge oder, nach
+  // Injection, die Zweigfortsetzung) — monoton 0–100 pro Runde.
   const progress =
-    mode === 'frei' || totalPlies === 0
+    mode === 'frei' || planTotal === 0
       ? 0
-      : Math.max(0, Math.min(100, Math.round(((totalPlies - queue.length) / totalPlies) * 100)));
+      : Math.max(0, Math.min(100, Math.round(((planTotal - queue.length) / planTotal) * 100)));
 
+  // T11: Spoiler-freie Zugliste — NUR bereits gespielte Züge (chess.js
+  // history() liefert SAN). Die zukünftigen Queue-Züge (die Lösung) stehen
+  // nicht mehr sichtbar im DOM; nach Abschluss ist die Queue leer.
   const activeSequenceSans = useMemo(() => {
-    // Für die Zugliste: gespielte Züge aus der Partie + anstehende aus der Queue.
     try {
-      const played = chessRef.current.history({ verbose: true }).map((m) => m.from + m.to + (m.promotion || ''));
-      const chess = new Chess();
-      return [...played, ...queue].map((uci) => applyUci(chess, uci)?.san || uci);
+      return chessRef.current.history();
     } catch {
       return [];
     }
-  }, [fen, queue, mode]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fen, mode]);
 
   const deviationsAt = useCallback(
     (ply: number) => (mode === 'abweichungen' ? line.deviations.filter((d) => d.atPly === ply) : []),
@@ -250,14 +276,28 @@ export const OpeningTrainerView: React.FC = () => {
       setEngineThinking(false);
       setGameOverText(null);
       setHintLevel(0);
+      usedHintRef.current = false; // T11: neue Runde → Hinweise zurücksetzen
 
       if (mode === 'frei') {
+        // T10: Freies Spiel startet AB DER REPERTOIRE-TABIYA, nicht bei Zug 1 —
+        // "Slawisch gegen 1.d4" beginnt garantiert in einer slawischen Stellung
+        // statt mit Stockfish-Wahlzug (der auch 1.e4 spielen dürfte).
+        for (const uci of opening.mainMoves) {
+          const move = applyUci(chess, uci);
+          if (!move) break; // defekte Linie: bei der erreichten Stellung bleiben
+        }
+        const history = chess.history({ verbose: true });
+        const last = history[history.length - 1];
         setQueue([]);
+        setPlanTotal(0);
         setFen(safeFen(chess));
-        setLastMove(null);
+        setLastMove(last ? { from: last.from, to: last.to } : null);
         setDevNote(null);
         setFeedback(null);
         setMadeMistake(false);
+        // T10: Neue-Partie-Button löst den Auto-Start-Effekt aus, der bei
+        // Schwarz die weißen Startzüge der Engine plant.
+        setFreePlayRestartGen((gen) => gen + 1);
         return;
       }
 
@@ -266,6 +306,9 @@ export const OpeningTrainerView: React.FC = () => {
       const advanced = advanceScript(chess, remaining);
       remaining = advanced.rest;
 
+      setPlanTotal(advanced.injected
+        ? chess.history().length + remaining.length
+        : opening.mainMoves.length);
       setQueue(remaining);
       setFen(safeFen(chess));
       setLastMove(advanced.opponentMove);
@@ -339,8 +382,12 @@ export const OpeningTrainerView: React.FC = () => {
     } catch {
       if (gen === boardGenRef.current) setGameOverText('Engine nicht verfügbar — Freies Spiel beendet.');
     } finally {
-      busyRef.current = false;
-      setEngineThinking(false);
+      // T10: Busyflags nur aufräumen, wenn diese Generation noch aktuell ist —
+      // sonst löscht ein alter Job das "denkt..." der NEUEN Partie weg.
+      if (gen === boardGenRef.current) {
+        busyRef.current = false;
+        setEngineThinking(false);
+      }
     }
   }, [line.color, checkGameOver]);
 
@@ -348,50 +395,64 @@ export const OpeningTrainerView: React.FC = () => {
    * Engine-Zug mit Wiederherstellung: Liefert die Engine keinen Zug (Crash,
    * Timeout, leerer Bestmove), wird max. 2× erneut versucht, danach wird die
    * Partie sauber beendet statt das Brett einzufrieren.
+   * T10: `onDone` feuert EINMAL, wenn die Kette definitiv endet (Zug kam an,
+   * Partie vorbei ODER endgültig gescheitert) — NICHT beim bloßen geplanten
+   * Retry. So meldet das Finale den Zweigabschluss nicht zu früh.
    */
   const engineRetryRef = useRef(0);
 
-  const runEngineTurn = useCallback(async () => {
+  const runEngineTurn = useCallback(async (onDone?: (finished: boolean) => void): Promise<void> => {
     const gen = boardGenRef.current;
     await engineMove();
-    if (gen !== boardGenRef.current) return; // Partie wurde inzwischen neu gestartet
+    if (gen !== boardGenRef.current) {
+      onDone?.(false); // Partie neu gestartet — Finale verwerfen
+      return;
+    }
     const chess = chessRef.current;
     if (chess.isGameOver() || chess.turn() === line.color) {
       engineRetryRef.current = 0; // Zug kam an oder Partie vorbei
+      onDone?.(true);
       return;
     }
     if (engineRetryRef.current < 2) {
       engineRetryRef.current += 1;
-      scheduleDelay(() => void runEngineTurn(), 800);
-      return;
+      scheduleDelay(() => void runEngineTurn(onDone), 800);
+      return; // NOCH nicht fertig — onDone bleibt aus
     }
     engineRetryRef.current = 0;
     setGameOverText('Die Engine antwortet nicht mehr — Freies Spiel beendet.');
     setEngineThinking(false);
+    busyRef.current = false;
+    onDone?.(true);
   }, [engineMove, line.color, scheduleDelay]);
 
   /**
    * Abschluss-Antwort: Endet das Skript mit einem USER-Zug (Hauptlinie oder
    * Continuation), schuldet der Gegner noch eine natürliche Antwort — diese
-   * übernimmt Stockfish, DANACH kommt "Zweig abgeschlossen".
+   * übernimmt Stockfish, DANACH kommt "Zweig abgeschlossen". Liefert die
+   * Engine nicht, wird der Abschluss trotzdem sauber erreicht (T10) — nur
+   * eben ohne Gegenschlusszug.
    */
-  const playEngineFinale = useCallback(async () => {
+  const playEngineFinale = useCallback(() => {
     const gen = boardGenRef.current;
-    await runEngineTurn();
-    if (gen !== boardGenRef.current) return;
-    if (devNote && !madeMistake) {
-      bumpMastery(masteryKey(line, devNote));
-    }
-    setFeedback('complete');
+    runEngineTurn((finished) => {
+      if (!finished || gen !== boardGenRef.current) return;
+      // T11: auch hier gilt — Hinweise verhindern den Meisterschaftspunkt.
+      if (devNote && !madeMistake && !usedHintRef.current) {
+        bumpMastery(masteryKey(line, devNote));
+      }
+      setFeedback('complete');
+    });
   }, [runEngineTurn, devNote, madeMistake, line, bumpMastery]);
 
-  // Freies Spiel: wenn Schwarz spielt, zieht die Engine den ersten Zug (mit kleiner Pause).
+  // Freies Spiel: Engine startet (bzw. zieht bei Schwarz zuerst) — mit Pause.
+  // T10: freePlayRestartGen löst den Effekt auch beim "Neue Partie"-Button aus.
   useEffect(() => {
     if (mode === 'frei') {
       scheduleDelay(() => void runEngineTurn(), FIRST_MOVE_DELAY_MS);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, line, runEngineTurn]);
+  }, [mode, line, freePlayRestartGen, runEngineTurn]);
 
   const handleMove = (move: { from: string; to: string; promotion?: string }) => {
     const chess = chessRef.current;
@@ -416,7 +477,10 @@ export const OpeningTrainerView: React.FC = () => {
     if (!expectedMove || feedback === 'complete' || feedback === 'gameover') return;
 
     const playedUci = move.from + move.to + (move.promotion || '');
-    if (playedUci !== expectedMove && !(move.from === expectedMove.substring(0, 2) && move.to === expectedMove.substring(2, 4))) {
+    // T07: vollständiger UCI-Vergleich inklusive Umwandlungsfigur — im
+    // Repertoire heißt eine falsche Figur ebenfalls "nicht die vorbereitete
+    // Fortsetzung" (kein Schachfehler-Urteil, aber auch kein Punkt).
+    if (playedUci !== expectedMove) {
       setFeedback('wrong');
       setMadeMistake(true);
       if (devNote) resetMastery(masteryKey(line, devNote));
@@ -448,11 +512,15 @@ export const OpeningTrainerView: React.FC = () => {
         if (advanced.injected) {
           setDevNote(advanced.injected);
           setMadeMistake(false);
+          // T11: Planlänge auf die Zweigfortsetzung umstellen — der Balken
+          // misst ab jetzt gegen den aktiven Zweig.
+          setPlanTotal(chess.history().length + advanced.rest.length);
         }
         setLastMove(advanced.opponentMove);
         setQueue(advanced.rest);
         setFen(safeFen(chess));
-        if (advanced.complete && devNote && !madeMistake) {
+        // T11: Hinweis-Nutzung verhindert den unabhängigen Meisterschaftspunkt.
+        if (advanced.complete && devNote && !madeMistake && !usedHintRef.current) {
           bumpMastery(masteryKey(line, devNote));
         }
         setFeedback(advanced.complete ? 'complete' : 'correct');
@@ -461,13 +529,14 @@ export const OpeningTrainerView: React.FC = () => {
       const queueEmpty = remaining.length === 0;
       if (queueEmpty && chess.turn() !== line.color) {
         // Skript zu Ende, aber der Gegner ist noch am Zug: Stockfish spielt die
-        // natürliche Schlussantwort, dann "Zweig abgeschlossen".
+        // natürliche Schlussantwort, dann "Zweig abgeschlossen" (T10: auch
+        // ohne Engine sauber abgeschlossen, nur ohne Schlusszug).
         setQueue([]);
         setFeedback('correct');
         scheduleDelay(() => void playEngineFinale(), OPPONENT_DELAY_MS);
       } else {
         const complete = queueEmpty;
-        if (complete && devNote && !madeMistake) {
+        if (complete && devNote && !madeMistake && !usedHintRef.current) {
           bumpMastery(masteryKey(line, devNote));
         }
         setFeedback(complete ? 'complete' : 'correct');
@@ -535,7 +604,7 @@ export const OpeningTrainerView: React.FC = () => {
         <div className="opening-board-column">
           <div className="opening-trainer-playerbar">
             <strong>{line.name}</strong>
-            <span>{modeLabel[mode]}{mode === 'frei' ? ' · Stockfish spielt den Gegner' : ` · ${line.color === 'w' ? 'Du spielst Weiß' : 'Du spielst Schwarz'}`}</span>
+            <span>{mode === 'frei' ? `Freies Spiel ab ${line.name}-Stellung · Stockfish spielt den Gegner` : `${modeLabel[mode]} · ${line.color === 'w' ? 'Du spielst Weiß' : 'Du spielst Schwarz'}`}</span>
           </div>
           <div className="opening-board-stage">
             <EvalBar scoreCp={evalCp ?? 0} mate={evalMate} isFlipped={line.color === 'b'} />
@@ -595,7 +664,9 @@ export const OpeningTrainerView: React.FC = () => {
           )}
           {feedback === 'complete' && mode !== 'frei' && (
             <div className="opening-feedback correct">
-              <CheckCircle2 size={18} /> Zweig abgeschlossen. {line.tabiya}
+              {/* T11: Der Abschluss zeigt die TATSÄCHLICH erreichte Stellung:
+                  bei Abweichung deren ECO-Name, sonst die Hauptlinien-Tabiya. */}
+              <CheckCircle2 size={18} /> Zweig abgeschlossen{devNote ? `: ${devNote.eco}` : ''}. {devNote ? '' : line.tabiya}
             </div>
           )}
 
@@ -611,16 +682,17 @@ export const OpeningTrainerView: React.FC = () => {
           )}
           {mode !== 'frei' && (
             <div className="opening-hint-buttons">
+              {/* T11: Hinweise verhindern den unabhängigen Meisterschaftspunkt. */}
               <button
                 className="btn-secondary"
-                onClick={() => setHintLevel((lvl) => (lvl >= 1 ? lvl : 1))}
+                onClick={() => { usedHintRef.current = true; setHintLevel((lvl) => (lvl >= 1 ? lvl : 1)); }}
                 disabled={!isUserTurn || hintLevel >= 1 || feedback === 'complete' || !expectedMove}
               >
                 <Lightbulb size={16} /> {hintLevel >= 1 ? `Figur ${expectedSource} markiert` : 'Hinweis: Figur markieren'}
               </button>
               <button
                 className="btn-secondary"
-                onClick={() => setHintLevel(2)}
+                onClick={() => { usedHintRef.current = true; setHintLevel(2); }}
                 disabled={!isUserTurn || hintLevel >= 2 || feedback === 'complete' || !expectedMove}
               >
                 <Lightbulb size={16} /> Korrekten Zug zeigen
@@ -632,11 +704,9 @@ export const OpeningTrainerView: React.FC = () => {
           </button>
 
           <div className="opening-move-list">
+            {/* T11: nur gespielte Züge — alle Einträge sind "played". */}
             {activeSequenceSans.map((san, index) => (
-              <span
-                key={`${san}-${index}`}
-                className={index < activeSequenceSans.length - (mode === 'frei' ? 0 : queue.length) ? 'played' : ''}
-              >
+              <span key={`${san}-${index}`} className="played">
                 {index % 2 === 0 ? `${Math.floor(index / 2) + 1}.` : ''} {san}
               </span>
             ))}
@@ -651,7 +721,7 @@ export const OpeningTrainerView: React.FC = () => {
           {mode === 'abweichungen' && (
             <div className="opening-trainer-note">
               Der Gegner weicht an Verzweigungspunkten zufällig ab — bevorzugt die Zweige, die du noch nicht gemeistert hast.
-              „Neue Runde starten" zieht eine neue Zufallsabweichung. Fehlerfrei beendet zählt zur Meisterschaft.
+              „Neue Runde starten" zieht eine neue Zufallsabweichung. {MASTERY_TARGET}× fehlerfrei OHNE Hinweise zählt zur Meisterschaft.
             </div>
           )}
         </aside>

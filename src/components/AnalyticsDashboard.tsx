@@ -44,6 +44,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
     b: { label: 'Läufer', icon: '♗' },
     n: { label: 'Springer', icon: '♘' },
     p: { label: 'Bauer', icon: '♙' },
+    k: { label: 'König', icon: '♔' },
   };
 
   // --- Fortschritts-Verlauf (Genauigkeit chronologisch) ---
@@ -293,7 +294,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
             {/* Opening */}
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.84rem', marginBottom: '4px' }}>
-                <span style={{ color: '#cbc9c4' }}>Eröffnung (Züge 1–10)</span>
+                <span style={{ color: '#cbc9c4' }}>Eröffnung (erste 10 Züge)</span>
                 <span style={{ fontWeight: 700, color: '#ffffff' }}>
                   {stats.phaseDistribution.openingBlunders} ({openingPct}%)
                 </span>
@@ -306,7 +307,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
             {/* Middlegame */}
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.84rem', marginBottom: '4px' }}>
-                <span style={{ color: '#cbc9c4' }}>Mittelspiel (Züge 11–30)</span>
+                <span style={{ color: '#cbc9c4' }}>Mittelspiel</span>
                 <span style={{ fontWeight: 700, color: '#ffffff' }}>
                   {stats.phaseDistribution.middlegameBlunders} ({midPct}%)
                 </span>
@@ -319,7 +320,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
             {/* Endgame */}
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.84rem', marginBottom: '4px' }}>
-                <span style={{ color: '#cbc9c4' }}>Endspiel (Züge 31+)</span>
+                <span style={{ color: '#cbc9c4' }}>Endspiel (Materialheuristik)</span>
                 <span style={{ fontWeight: 700, color: '#ffffff' }}>
                   {stats.phaseDistribution.endgameBlunders} ({endPct}%)
                 </span>
@@ -335,11 +336,11 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
         <div style={{ background: '#1c1b18', border: '1px solid #2e2b24', borderRadius: '12px', padding: '20px' }}>
           <h3 style={{ fontSize: '1rem', fontWeight: 700, marginBottom: '16px', color: '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
             <ShieldCheck size={18} color="#81b64c" />
-            <span>Häufigste eingestellte Figuren</span>
+            <span>Belegbar verlorene/eingestellte Figuren</span>
           </h3>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '10px' }}>
-            {(['q', 'r', 'b', 'n', 'p'] as const).map((p) => {
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: '10px' }}>
+            {(['q', 'r', 'b', 'n', 'p', 'k'] as const).map((p) => {
               const count = stats.blunderedPieces[p] || 0;
               return (
                 <div
@@ -420,7 +421,17 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
                   <span style={{ color: '#ff7b78', fontWeight: 700 }}>{ex.san}</span>
                   <span style={{ color: '#7d7b74' }}>→</span>
                   <span style={{ color: '#81b64c', fontWeight: 700 }}>{ex.bestSan}</span>
-                  <span style={{ color: '#a8a6a0', marginLeft: 'auto' }}>{IDEA_LABELS[ex.idea]}</span>
+                  <span style={{ color: '#a8a6a0', marginLeft: 'auto' }}>
+                    {IDEA_LABELS[ex.idea]}
+                    {ex.heuristic && (
+                      <span
+                        style={{ color: '#7d7b74', marginLeft: '6px', fontSize: '0.72rem' }}
+                        title="Gabel nur geometrisch erkannt, ohne belegten Materialgewinn"
+                      >
+                        (Heuristik)
+                      </span>
+                    )}
+                  </span>
                 </div>
               ))}
             </>
@@ -520,7 +531,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
             Schwierigste Varianten
           </h3>
           <div style={{ fontSize: '0.78rem', color: '#7d7b74', marginBottom: '14px' }}>
-            Theorie-Varianten mit den meisten Fehlern - hier lohnt sich Repetition
+            Relativ sortiert: Fehler pro Partie — viel gespielte Varianten werden nicht künstlich hochgewichtet
           </div>
           <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
             <thead>
@@ -528,6 +539,8 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
                 <th style={{ padding: '8px 12px' }}>Variante</th>
                 <th style={{ padding: '8px 12px' }}>Partien</th>
                 <th style={{ padding: '8px 12px' }}>Fehler</th>
+                <th style={{ padding: '8px 12px' }}>Fehler/Partie</th>
+                <th style={{ padding: '8px 12px' }}>davon Eröffnung</th>
                 <th style={{ padding: '8px 12px' }}>Genauigkeit</th>
               </tr>
             </thead>
@@ -537,6 +550,8 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
                   <td style={{ padding: '10px 12px', fontWeight: 600, color: '#ffffff' }}>{v.variation}</td>
                   <td style={{ padding: '10px 12px', color: '#cbc9c4' }}>{v.games}</td>
                   <td style={{ padding: '10px 12px', color: '#ff7b78', fontWeight: 700 }}>{v.blunders}</td>
+                  <td style={{ padding: '10px 12px', color: '#ff7b78', fontWeight: 700 }}>{v.blundersPerGame.toFixed(2)}</td>
+                  <td style={{ padding: '10px 12px', color: v.openingPhaseBlunders > 0 ? '#d5a450' : '#7d7b74' }}>{v.openingPhaseBlunders}</td>
                   <td style={{ padding: '10px 12px', fontWeight: 700, color: v.avgAccuracy >= 75 ? '#81b64c' : v.avgAccuracy >= 60 ? '#d5a450' : '#ff7b78' }}>
                     {v.avgAccuracy}%
                   </td>

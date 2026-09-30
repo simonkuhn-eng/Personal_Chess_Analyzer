@@ -266,6 +266,31 @@ const setUpMoves = extractMovesFromPgn(setUpPgn);
 check('SetUp/FEN-Partie: fenBefore nutzt die Start-FEN', setUpMoves[0]?.fenBefore === 'k7/8/8/8/8/8/8/K6R w - - 0 1', setUpMoves[0]?.fenBefore);
 check('SetUp/FEN-Partie: Zug korrekt nachgespielt', setUpMoves[0]?.uci === 'h1h7', setUpMoves[0]);
 
+// ===========================================================================
+section('Phase 2 — T12/T13/T14 (Farb-Resolver, Phasen-Heuristik, Zeitklassen, Buch-Erkennung, ehrliches ECO)');
+const {
+  resolvePlayerColor,
+  isEndgamePosition,
+  findEvidencedLostPiece,
+} = require('../src/utils/moveInsights') as typeof import('../src/utils/moveInsights');
+const { classifyTimeControl } = require('../electron/db') as typeof import('../electron/db');
+
+check('resolvePlayerColor: weiß', resolvePlayerColor('PlayerA', 'Gegner', 'PlayerA') === 'w');
+check('resolvePlayerColor: schwarz', resolvePlayerColor('Gegner', 'PlayerA', 'PlayerA') === 'b');
+check('resolvePlayerColor: null bei Fremdpartie', resolvePlayerColor('A', 'B', 'PlayerA') === null);
+check('isEndgamePosition: Startstellung = nein', isEndgamePosition('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1') === false);
+check('isEndgamePosition: geringes Material = ja', isEndgamePosition('8/5k2/8/8/8/3K4/4P3/8 w - - 0 1') === true);
+const hangFen = 'k7/8/8/3q4/8/8/8/K2Q4 b - - 0 1';
+check('findEvidencedLostPiece: Dame per PV belegbar', findEvidencedLostPiece(hangFen, ['d5d1'], 'w') === 'q', findEvidencedLostPiece(hangFen, ['d5d1'], 'w'));
+check('findEvidencedLostPiece: ohne PV null', findEvidencedLostPiece(hangFen, undefined, 'w') === null);
+check('classifyTimeControl: timeClass hat Vorrang', classifyTimeControl('600', 'blitz') === 'Blitz' && classifyTimeControl('60', 'rapid') === 'Schnellschach');
+check('classifyTimeControl: Sekunden-Parsing', classifyTimeControl('60+0') === 'Bullet' && classifyTimeControl('600') === 'Schnellschach' && classifyTimeControl('1800') === 'Klassisch');
+check('classifyTimeControl: Unbekannt', classifyTimeControl('*') === 'Unbekannt' && classifyTimeControl(undefined, undefined) === 'Unbekannt');
+const caroMeta = parsePgnMetadata(`[Event "T"]\n[White "A"]\n[Black "B"]\n[Result "*"]\n\n1. e4 c6 2. d4 d5 3. Nc3 dxe4 4. Nxe4 *`);
+check('Buch-Erkennung: Caro-Kann ohne ECO-Header (T12)', caroMeta.openingName.includes('Caro-Kann') && caroMeta.eco === 'B15', caroMeta);
+const fenMeta = parsePgnMetadata(`[Event "T"]\n[Site "Local"]\n[Date "2024.01.01"]\n[White "W"]\n[Black "B"]\n[Result "*"]\n[SetUp "1"]\n[FEN "k7/8/8/8/8/8/8/K6R w - - 0 1"]\n\n1. Rh7 *`);
+check('Buch-Erkennung: ehrliches Eco leer statt A00 (T12)', fenMeta.eco === '' && fenMeta.openingName === 'Standard Opening', fenMeta);
+
 // ---------------------------------------------------------------------------
 console.log(`\n════════════════════════════════`);
 console.log(`Ergebnis: ${passed} bestanden, ${failed} fehlgeschlagen`);

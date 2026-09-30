@@ -32,3 +32,4 @@ desktop.ini
 # Lokale Datenbanken / Nutzerdaten (falls je im Projektordner)
 *.sqlite
 *.sqlite3
+scripts/eco-cache/

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
 import { Chess, Square, Move } from 'chess.js';
 import { sounds } from '../utils/sound';
 import { MoveQuality } from '../types/chess';
@@ -63,9 +63,26 @@ export const Chessboard: React.FC<ChessboardProps> = ({
 }) => {
   const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
   const [draggedSquare, setDraggedSquare] = useState<Square | null>(null);
+  // T08: Umwandlungen werden explizit gewählt (D/T/L/S) — Klick, Drag und
+  // (später) Tastatur teilen denselben Zustand statt heimlich q/n zu nehmen.
+  const [pendingPromotion, setPendingPromotion] = useState<{ from: Square; to: Square; moves: Move[] } | null>(null);
 
-  const chess = useMemo(() => {
-    try { return new Chess(fen); } catch { return new Chess(); }
+  // T08: Ungültige FEN sichtbar melden statt still die Startstellung zu zeigen.
+  const fenState = useMemo(() => {
+    try {
+      return { chess: new Chess(fen), valid: true };
+    } catch {
+      return { chess: new Chess(), valid: false };
+    }
+  }, [fen]);
+  const chess = fenState.chess;
+
+  // T08: Auswahl/Promotion zurücksetzen, wenn sich die Stellung extern ändert
+  // (Kartenwechsel, Playback, Analyse-Navigation) — kein alter Auswahlmarker.
+  useEffect(() => {
+    setSelectedSquare(null);
+    setDraggedSquare(null);
+    setPendingPromotion(null);
   }, [fen]);
 
   // Hinweise auch WAHREND des Draggens zeigen (nicht erst nach Drop)
@@ -76,9 +93,15 @@ export const Chessboard: React.FC<ChessboardProps> = ({
     try { return chess.moves({ square: activeSquare, verbose: true }); } catch { return []; }
   }, [chess, activeSquare, interactive]);
 
-  const legalSquaresMap = useMemo(() => {
-    const map = new Map<string, Move>();
-    for (const m of legalMovesForActive) map.set(m.to, m);
+  // T08: ALLE Zugkandidaten pro Zielfeld merken — bei Umwandlungen gibt es
+  // vier Kandidaten mit gleichem von/nach; die Auswahl trifft der Dialog.
+  const legalTargetsMap = useMemo(() => {
+    const map = new Map<string, Move[]>();
+    for (const m of legalMovesForActive) {
+      const list = map.get(m.to);
+      if (list) list.push(m);
+      else map.set(m.to, [m]);
+    }
     return map;
   }, [legalMovesForActive]);
 
@@ -94,12 +117,19 @@ export const Chessboard: React.FC<ChessboardProps> = ({
     return null;
   }, [chess]);
 
+  // T08: Ein einziger Commit-Pfad für Klick UND Drag — der Move trägt die
+  // tatsächlich gewählte Umwandlungsfigur; Sound/Callback/Bewertung nutzen
+  // denselben Zug.
   const commitMove = (move: Move) => {
     if (!onMove) return;
 
     const isCapture = !!move.captured;
     const testChess = new Chess(fen);
-    testChess.move({ from: move.from, to: move.to, promotion: 'q' });
+    try {
+      testChess.move({ from: move.from, to: move.to, promotion: move.promotion });
+    } catch {
+      /* defensiv: Zug war gerade noch legal, Test-Spielzug darf nie werfen */
+    }
     if (testChess.inCheck()) sounds.playCheck();
     else if (isCapture) sounds.playCapture();
     else sounds.playMove();
@@ -107,14 +137,32 @@ export const Chessboard: React.FC<ChessboardProps> = ({
     onMove({
       from: move.from,
       to: move.to,
-      promotion: move.promotion || (move.piece === 'p' && (move.to[1] === '8' || move.to[1] === '1') ? 'q' : undefined),
+      promotion: move.promotion || undefined,
     });
     setSelectedSquare(null);
     setDraggedSquare(null);
+    setPendingPromotion(null);
+  };
+
+  /** T08: Zielfeld angewählt — mehrere Kandidaten → Umwandlungsdialog. */
+  const resolveTarget = (from: Square, to: Square): boolean => {
+    const candidates = legalTargetsMap.get(to);
+    if (!candidates || candidates.length === 0) return false;
+    if (candidates.length === 1) {
+      commitMove(candidates[0]);
+      return true;
+    }
+    setPendingPromotion({ from, to, moves: candidates });
+    return true;
   };
 
   const handleSquareClick = (square: Square) => {
     if (!interactive || !onMove) return;
+
+    // Umwandlungsdialog offen: Klick auf Figur wählt, Klick daneben bricht ab.
+    if (pendingPromotion) {
+      return;
+    }
 
     sounds.unlock();
 
@@ -125,11 +173,7 @@ export const Chessboard: React.FC<ChessboardProps> = ({
     }
 
     if (selectedSquare) {
-      const move = legalSquaresMap.get(square);
-      if (move) {
-        commitMove(move);
-        return;
-      }
+      if (resolveTarget(selectedSquare, square)) return;
     }
 
     const piece = chess.get(square);
@@ -164,9 +208,9 @@ export const Chessboard: React.FC<ChessboardProps> = ({
     const from = draggedSquare || event.dataTransfer.getData('text/plain');
     if (!from) return;
 
-    const move = chess.moves({ square: from as Square, verbose: true }).find((candidate) => candidate.to === square);
-    if (move) commitMove(move);
-    else setDraggedSquare(null);
+    // T08: denselben resolveTarget-Pfad wie beim Klick — Umwandlung über
+    // Dialog statt heimliche Erst-/Letztwahl.
+    if (!resolveTarget(from as Square, square)) setDraggedSquare(null);
   };
 
   // Square to SVG percentage coordinate (for arrows)
@@ -243,6 +287,21 @@ export const Chessboard: React.FC<ChessboardProps> = ({
       : { from: `a${rank}`, to: `d${rank}` };
   }, [lastMove, chess]);
 
+  // T08: Position des Umwandlungsdialogs — am Zielfeld, wächst Richtung Brettmite.
+  const promotionDialogStyle = useMemo<React.CSSProperties | undefined>(() => {
+    if (!pendingPromotion) return undefined;
+    const file = pendingPromotion.to.charCodeAt(0) - 'a'.charCodeAt(0);
+    const rank = parseInt(pendingPromotion.to[1], 10);
+    const col = isFlipped ? 7 - file : file;
+    const atTopRow = (isFlipped ? rank - 1 : 8 - rank) === 0;
+    return {
+      left: `${col * 12.5}%`,
+      ...(atTopRow
+        ? { top: 0, flexDirection: 'column' as const }
+        : { bottom: 0, flexDirection: 'column-reverse' as const }),
+    };
+  }, [pendingPromotion, isFlipped]);
+
   const ranks = isFlipped ? [1, 2, 3, 4, 5, 6, 7, 8] : [8, 7, 6, 5, 4, 3, 2, 1];
   const files = isFlipped
     ? ['h', 'g', 'f', 'e', 'd', 'c', 'b', 'a']
@@ -263,8 +322,8 @@ export const Chessboard: React.FC<ChessboardProps> = ({
           const isHinted = hintSquare === square || hintTargetSquare === square;
           const isSelected = selectedSquare === square;
           const isInCheck = inCheckSquare === square;
-          const isLegalTarget = legalSquaresMap.has(square);
-          const isLegalCapture = isLegalTarget && !!legalSquaresMap.get(square)?.captured;
+          const isLegalTarget = legalTargetsMap.has(square);
+          const isLegalCapture = isLegalTarget && legalTargetsMap.get(square)!.some((m) => !!m.captured);
 
           const pieceKey = piece ? `${piece.color}${piece.type.toUpperCase()}` : null;
           const pieceImg = pieceKey ? PIECE_IMAGES[pieceKey] : null;
@@ -396,6 +455,45 @@ export const Chessboard: React.FC<ChessboardProps> = ({
           </g>
         )}
       </svg>
+
+      {/* T08: Umwandlungsdialog — einheitlich für Klick UND Drag */}
+      {pendingPromotion && interactive && (
+        <div
+          className="promotion-overlay"
+          onClick={(event) => {
+            event.stopPropagation();
+            setPendingPromotion(null);
+            setSelectedSquare(null);
+          }}
+        >
+          <div className="promotion-dialog" style={promotionDialogStyle}>
+            {['q', 'n', 'r', 'b'].map((promo) => {
+              const move = pendingPromotion.moves.find((m) => m.promotion === promo);
+              if (!move) return null;
+              const img = PIECE_IMAGES[`${chess.turn() === 'w' ? 'w' : 'b'}${promo.toUpperCase()}`];
+              return (
+                <button
+                  key={promo}
+                  type="button"
+                  className="promotion-piece-btn"
+                  title={promo === 'q' ? 'Dame' : promo === 'r' ? 'Turm' : promo === 'b' ? 'Läufer' : 'Springer'}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    commitMove(move);
+                  }}
+                >
+                  <img src={img} alt={promo} draggable={false} />
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* T08: Ungültige FEN sichtbar melden statt still Startstellung zeigen */}
+      {!fenState.valid && (
+        <div className="board-fen-error">⚠ Ungültige Stellung (FEN) — es wird die Startstellung angezeigt.</div>
+      )}
     </div>
   );
 };

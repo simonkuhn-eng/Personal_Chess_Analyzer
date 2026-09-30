@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ArchiveItem } from '../types/chess';
+import { resolvePlayerColor } from '../utils/moveInsights';
 import { Search, FolderKanban, Trash2, ChevronRight, Trophy, Plus, CloudDownload } from 'lucide-react';
 
 interface ArchiveViewProps {
@@ -33,9 +34,9 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
     if (!matchesSearch) return false;
 
     if (filterResult === 'all') return true;
-    const isWhite = g.white.toLowerCase().includes(targetPlayer.toLowerCase());
-    const isBlack = g.black.toLowerCase().includes(targetPlayer.toLowerCase());
-    const userColor = isBlack && !isWhite ? 'b' : 'w';
+    // T13: exakter Resolver — Substring-Match würde 'PlayerA' mit
+    // 'PlayerOther' verwechseln; ohne eigenen Spieler keine Farbannahme.
+    const userColor = resolvePlayerColor(g.white, g.black, targetPlayer);
 
     if (filterResult === 'win') {
       return (g.result === '1-0' && userColor === 'w') || (g.result === '0-1' && userColor === 'b');
@@ -144,16 +145,18 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                 <th style={{ padding: '14px 18px' }}>Eröffnung</th>
                 <th style={{ padding: '14px 18px' }}>Ergebnis</th>
                 <th style={{ padding: '14px 18px' }}>Genauigkeit</th>
-                <th style={{ padding: '14px 18px' }}>Patzer</th>
+                <th style={{ padding: '14px 18px' }}>Eigene Patzer</th>
                 <th style={{ padding: '14px 18px', textAlign: 'right' }}>Aktionen</th>
               </tr>
             </thead>
             <tbody>
               {filteredGames.map((game) => {
-                const isPlayerWhite = game.white.toLowerCase().includes(targetPlayer.toLowerCase());
-                const playerAcc = isPlayerWhite ? game.accuracyWhite : game.accuracyBlack;
+                // T13: exakter Resolver; bei fremden Partien (Spieler nicht
+                // beteiligt) ehrlich "–" statt der falschen Farb-Accuracy.
+                const userColor = resolvePlayerColor(game.white, game.black, targetPlayer);
+                const playerAcc = userColor === 'w' ? game.accuracyWhite : game.accuracyBlack;
                 const isDraw = game.result === '1/2-1/2';
-                const isWin = !isDraw && ((game.result === '1-0' && isPlayerWhite) || (game.result === '0-1' && !isPlayerWhite));
+                const isWin = !isDraw && ((game.result === '1-0' && userColor === 'w') || (game.result === '0-1' && userColor === 'b'));
 
                 return (
                   <tr
@@ -205,9 +208,9 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
 
                     <td style={{ padding: '14px 18px' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <span style={{ fontWeight: 800, color: '#81b64c' }}>{playerAcc}%</span>
+                        <span style={{ fontWeight: 800, color: '#81b64c' }}>{userColor ? `${playerAcc}%` : '–'}</span>
                         <div style={{ width: '50px', height: '4px', background: '#2e2b24', borderRadius: '2px', overflow: 'hidden' }}>
-                          <div style={{ height: '100%', background: '#81b64c', width: `${playerAcc}%` }} />
+                          <div style={{ height: '100%', background: '#81b64c', width: `${userColor ? playerAcc : 0}%` }} />
                         </div>
                       </div>
                     </td>

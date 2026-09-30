@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
 import { Chess } from 'chess.js';
 import { GameAnalysis, MoveAnalysis } from '../types/chess';
@@ -6,6 +6,7 @@ import { formatEval } from '../utils/analysis';
 import { Chessboard } from './Chessboard';
 import { sounds } from '../utils/sound';
 import { explainWrongMove, MoveExplanation } from '../utils/moveExplanation';
+import { judgeTrainingAttempt, TrainingJudgement } from '../utils/trainingJudge';
 import { CheckCircle2, AlertCircle, Eye, ArrowRight, X, Lightbulb, Play, RotateCcw, Undo2, Waypoints } from 'lucide-react';
 import { useLinePlayback } from '../hooks/useLinePlayback';
 
@@ -16,23 +17,26 @@ interface TrainingModalProps {
 }
 
 export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer, onClose }) => {
-  // Nur Fehler/Patzer des konfigurierten Spielers trainieren (Farbe aus dem Namen ableiten).
-  // Karten ohne gültige Engine-Empfehlung (bestMoveUci leer, z. B. Engine fehlte bei
-  // der Analyse) wären unspielbar — diese werden ausgefiltert.
+  // Nur Fehler/Patzer des konfigurierten Spielers trainieren (T13: EXAKTER
+  // Namensvergleich — includes() fand fremde Spieler mit Namenspräfix wie
+  // "audit-user" vs "audit-user-other"; bei unbekannter Farbe wird NICHT
+  // beides trainiert, sondern ehrlich nichts).
   const mistakePuzzles = useMemo(() => {
     const target = targetPlayer.trim().toLowerCase();
-    const isUserWhite = game.white.toLowerCase().includes(target) && !game.black.toLowerCase().includes(target);
-    const isUserBlack = game.black.toLowerCase().includes(target) && !game.white.toLowerCase().includes(target);
-    const playerColor: 'w' | 'b' | null = isUserWhite ? 'w' : isUserBlack ? 'b' : null;
+    const isUserWhite = game.white.trim().toLowerCase() === target;
+    const isUserBlack = game.black.trim().toLowerCase() === target;
+    const playerColor: 'w' | 'b' | null = isUserWhite && !isUserBlack ? 'w' : isUserBlack && !isUserWhite ? 'b' : null;
+    if (!playerColor) return [];
     return game.moves.filter(
       (m) => (m.quality === 'mistake' || m.quality === 'blunder')
-        && (!playerColor || m.color === playerColor)
+        && m.color === playerColor
         && (m.evalBefore.bestMoveUci || '').length >= 4
     );
   }, [game, targetPlayer]);
 
   const [currentIndex, setCurrentIndex] = useState(0);
   const [userSuccess, setUserSuccess] = useState<boolean | null>(null);
+  const [acceptedReason, setAcceptedReason] = useState<string | null>(null);
   const [revealed, setRevealed] = useState(false);
   const [lastTrainingMove, setLastTrainingMove] = useState<{ from: string; to: string } | null>(null);
   const [hintVisible, setHintVisible] = useState(false);
@@ -40,9 +44,18 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
   const [explanation, setExplanation] = useState<MoveExplanation | null>(null);
   const [explanationLoading, setExplanationLoading] = useState(false);
   const [lastWrongUci, setLastWrongUci] = useState<string | null>(null);
+  // T09: checking = Judge/Erklärung läuft; introLock = 1s-Einblendung des
+  // vorigen Gegnerzugs — Brett in beiden Phasen gesperrt.
+  const [checking, setChecking] = useState(false);
+  const [introLock, setIntroLock] = useState(true);
   const [boardFen, setBoardFen] = useState<string>(
     mistakePuzzles[0]?.fenBefore || 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'
   );
+
+  // T09: Generationszähler gegen späte Promises (Puzzlewechsel/Unmount) +
+  // Auto-Playback max. einmal pro Versuch.
+  const attemptGenRef = useRef(0);
+  const autoPlaybackGenRef = useRef(-1);
 
   const currentPuzzle: MoveAnalysis | undefined = mistakePuzzles[currentIndex];
 
@@ -58,10 +71,13 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
   );
   const playback = useLinePlayback(playbackFenStart, playbackLine, 1000);
 
-  // Automatisch abspielen, sobald die Erklärung (mit Widerlegungslinie) da ist
+  // Automatisch abspielen, sobald die Erklärung (mit Widerlegungslinie) da ist —
+  // aber höchstens EINMAL pro Versuch (T09).
   useEffect(() => {
     if (!explanation || explanation.refutationLineUci.length === 0 || !lastWrongUci) return;
     if (playback.playing || playback.finished) return;
+    if (autoPlaybackGenRef.current === attemptGenRef.current) return;
+    autoPlaybackGenRef.current = attemptGenRef.current;
     const timer = window.setTimeout(() => playback.start(), 900);
     return () => window.clearTimeout(timer);
   }, [explanation, lastWrongUci, playback.playing, playback.finished, playback.start]);
@@ -70,25 +86,44 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
     if (!currentPuzzle) return;
 
     let animationTimer: number | undefined;
+    // T09: neuer Versuch → neue Generation + Playback-Reset (auch bei
+    // identischer Ausgangs-FEN).
+    attemptGenRef.current += 1;
+    autoPlaybackGenRef.current = -1;
+    playback.reset();
+
     setLastTrainingMove(null);
     setHintVisible(false);
     setPlayedArrowVisible(false);
     setExplanation(null);
     setExplanationLoading(false);
     setLastWrongUci(null);
+    setChecking(false);
     setBoardFen(previousMove?.fenBefore || currentPuzzle.fenBefore);
 
     if (previousMove) {
+      setIntroLock(true);
       animationTimer = window.setTimeout(() => {
         setBoardFen(currentPuzzle.fenBefore);
         setLastTrainingMove({ from: previousMove.from, to: previousMove.to });
+        setIntroLock(false);
       }, 1000);
+    } else {
+      setIntroLock(false);
     }
 
     return () => {
       if (animationTimer !== undefined) window.clearTimeout(animationTimer);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentIndex, currentPuzzle?.ply]);
+
+  useEffect(() => {
+    return () => {
+      // T09: Unmount invalidiert in-flight Judge-/Erklär-Promises.
+      attemptGenRef.current += 1;
+    };
+  }, []);
 
   const playedMoveSan = currentPuzzle
     ? (() => {
@@ -122,24 +157,19 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
     );
   }
 
-  const handleUserMove = (move: { from: string; to: string; promotion?: string }) => {
-    if (userSuccess) return;
+  const evaluateAfter = (fen: string) =>
+    (window.electronAPI?.engine?.evaluateFen
+      ? window.electronAPI.engine.evaluateFen(fen, 12)
+      : Promise.resolve(null));
 
-    const playedUci = move.from + move.to + (move.promotion || '');
-    const bestUci = currentPuzzle.evalBefore.bestMoveUci;
-
-    // Check if played move matches best move or if it's the exact same target
-    if (playedUci === bestUci || (move.from === bestUci.substring(0, 2) && move.to === bestUci.substring(2, 4))) {
-      // Zug real ausfuehren: Figur zieht/schlaegt mit Slide-Animation, statt
-      // nur einen Pfeil zu zeigen.
-      try {
-        const played = new Chess(currentPuzzle.fenBefore);
-        played.move({ from: move.from, to: move.to, promotion: move.promotion || 'q' });
-        setBoardFen(played.fen());
-      } catch {
-        /* Fallback: Stellung bleibt, Pfeil-Markierung reicht */
-      }
+  // T07: Schachliche Bewertung statt reiner UCI-Vergleichs.
+  const applyJudgement = (judgement: TrainingJudgement, playedUci: string) => {
+    setChecking(false);
+    if (judgement.verdict.kind === 'best' || judgement.verdict.kind === 'accepted') {
+      // Zug real ausfuehren: vollständige UCI inkl. gewählter Umwandlungsfigur (T07/T08).
+      if (judgement.fenAfter) setBoardFen(judgement.fenAfter);
       setUserSuccess(true);
+      setAcceptedReason(judgement.verdict.kind === 'accepted' ? judgement.verdict.reason : null);
       sounds.playSuccess();
       confetti({
         particleCount: 70,
@@ -150,20 +180,55 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
       setUserSuccess(false);
       sounds.playBlunder();
       setLastWrongUci(playedUci);
-      // Erklärung per Stockfish nachschieben: warum ist der Versuch schlecht,
-      // warum ist der Erwartungszug besser?
+      // Erklärung nachschieben — generationsgebunden + .catch (T09).
+      const gen = attemptGenRef.current;
       setExplanation(null);
       setExplanationLoading(true);
       void explainWrongMove(
         currentPuzzle.fenBefore,
         playedUci,
-        bestUci,
+        currentPuzzle.evalBefore.bestMoveUci,
         currentPuzzle.evalBefore
       )
-        .then((result) => setExplanation(result))
-        .finally(() => setExplanationLoading(false));
+        .then((result) => {
+          if (attemptGenRef.current !== gen) return;
+          setExplanation(result);
+        })
+        .catch(() => {
+          if (attemptGenRef.current !== gen) return;
+          setExplanation(null);
+        })
+        .finally(() => {
+          if (attemptGenRef.current !== gen) return;
+          setExplanationLoading(false);
+        });
     }
-    setLastTrainingMove({ from: move.from, to: move.to });
+    setLastTrainingMove({ from: playedUci.substring(0, 2), to: playedUci.substring(2, 4) });
+  };
+
+  const handleUserMove = (move: { from: string; to: string; promotion?: string }) => {
+    // T09: während Prüfung, Intro-Einblendung, Feedback oder Playback keine
+    // weiteren Versuche.
+    if (userSuccess !== null || checking || introLock || playback.active) return;
+
+    const playedUci = (move.from + move.to + (move.promotion || '')).toLowerCase();
+    setChecking(true);
+    const gen = attemptGenRef.current;
+    judgeTrainingAttempt(
+      currentPuzzle.fenBefore,
+      playedUci,
+      currentPuzzle.evalBefore.bestMoveUci,
+      currentPuzzle.evalBefore,
+      { evaluateAfter }
+    )
+      .then((judgement) => {
+        if (attemptGenRef.current !== gen) return; // Puzzle gewechselt — verwerfen
+        applyJudgement(judgement, playedUci);
+      })
+      .catch(() => {
+        if (attemptGenRef.current !== gen) return;
+        setChecking(false);
+      });
   };
 
   const handleNextPuzzle = () => {
@@ -171,6 +236,7 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
       const nextIdx = currentIndex + 1;
       setCurrentIndex(nextIdx);
       setUserSuccess(null);
+      setAcceptedReason(null);
       setRevealed(false);
       setExplanation(null);
       setExplanationLoading(false);
@@ -251,7 +317,7 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
               hintSquare={!showPlayback && hintVisible ? bestMoveFrom : null}
               mistakeMoveArrow={!showPlayback && playedArrowVisible ? { from: currentPuzzle.from, to: currentPuzzle.to } : null}
               onMove={handleUserMove}
-              interactive={!userSuccess && !showPlayback}
+              interactive={userSuccess === null && !checking && !introLock && !showPlayback}
             />
           </div>
         </div>
@@ -290,7 +356,7 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
                 }}
               >
                 <CheckCircle2 size={22} />
-                <span>Perfekt gelöst! Das ist der stärkste Zug in dieser Stellung.</span>
+                <span>{acceptedReason ? `Richtig! ${acceptedReason}` : 'Perfekt gelöst! Das ist der stärkste Zug in dieser Stellung.'}</span>
               </div>
             )}
 

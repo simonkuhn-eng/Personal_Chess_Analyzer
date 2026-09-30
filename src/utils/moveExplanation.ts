@@ -33,7 +33,6 @@ export interface MoveExplanation {
 
 const PIECE_VALUES: Record<string, number> = { p: 1, n: 3, b: 3, r: 5, q: 9 };
 const EXPLANATION_DEPTH = 12;
-const PV_PLIES = 6;
 const CACHE_MAX = 60;
 
 // Cache: Deck requeued fehlgeschlagene Karten — Erklärung nicht doppelt rechnen.
@@ -94,15 +93,16 @@ function pvToSans(fen: string, pv: string[], maxPlies: number): string[] {
   return sans;
 }
 
-/** Netto-Materialbilanz entlang einer Variante aus Nutzersicht. */
-function materialNetAlongPv(fen: string, pv: string[], userColor: 'w' | 'b', maxPlies: number): number {
+/**
+ * Stellung nach den ersten `maxPlies` PV-Halbzügen (T14): tatsächlich
+ * erreichbare Folgestellung statt Summe über Teilauszüge.
+ */
+function fenAfterPv(fen: string, pv: string[], maxPlies: number): string {
   const chess = new Chess(fen);
-  let net = 0;
   for (const uci of pv.slice(0, maxPlies)) {
     if (!uci || uci.length < 4) break;
-    let move;
     try {
-      move = chess.move({
+      chess.move({
         from: uci.substring(0, 2) as Square,
         to: uci.substring(2, 4) as Square,
         promotion: uci[4] as never,
@@ -110,13 +110,34 @@ function materialNetAlongPv(fen: string, pv: string[], userColor: 'w' | 'b', max
     } catch {
       break;
     }
-    if (!move) break;
-    if (move.captured) {
-      const value = PIECE_VALUES[move.captured] ?? 0;
-      net += move.color === userColor ? value : -value;
-    }
   }
-  return net;
+  return chess.fen();
+}
+
+/**
+ * Materialbilanz-Differenz aus Nutzersicht zwischen zwei STELLUNGEN (T14):
+ * Zählt die Figuren auf dem Brett statt PV-Partialsummen. Ein normaler
+ * Tausch (beide schlagen je eine Figur) ergibt 0; die eigene Schlagzug-
+ * Ausbeute vor dem Betrachtungszeitraum ist bereits in beiden Stellungen
+ * enthalten. Promotionen naturally über den Brettwert erfasst.
+ */
+function materialBalanceDiff(fenA: string, fenB: string, userColor: 'w' | 'b'): number {
+  const materialFor = (fen: string, color: 'w' | 'b'): number => {
+    const chess = new Chess(fen);
+    let sum = 0;
+    const board = chess.board();
+    for (const row of board) {
+      for (const sq of row) {
+        if (sq && sq.color === color) sum += PIECE_VALUES[sq.type] ?? 0;
+      }
+    }
+    return sum;
+  };
+  const opp: 'w' | 'b' = userColor === 'w' ? 'b' : 'w';
+  return (
+    materialFor(fenB, userColor) - materialFor(fenA, userColor) -
+    (materialFor(fenB, opp) - materialFor(fenA, opp))
+  );
 }
 
 export async function explainWrongMove(
@@ -128,7 +149,10 @@ export async function explainWrongMove(
   const api = window.electronAPI;
   if (!api?.engine?.evaluateFen) return null;
 
-  const cacheKey = `${fenBefore}|${playedUci}`;
+  // T09: Cache-Key berücksichtigt BESTZUG und Tiefe — ein anderer Erwartungszug
+  // (z. B. nach Re-Analyse) oder eine andere Tiefe darf nicht den gecachten
+  // Text einer alten Konstellation liefern.
+  const cacheKey = `${fenBefore}|${playedUci}|${bestUci}|d${EXPLANATION_DEPTH}`;
   const cached = cache.get(cacheKey);
   if (cached) return cached;
 
@@ -199,7 +223,11 @@ export async function explainWrongMove(
 
   const wrongReasons: string[] = [];
 
-  // Nutzerperspektive für den Schweregrad (Anzeige bleibt Weiß-Sicht wie überall)
+  // Nutzerperspektive für den Schweregrad (Anzeige bleibt Weiß-Sicht wie überall).
+  // HINWEIS (T14): evalBefore stammt aus der Partieanalyse (andere Tiefe),
+  // evalWrong aus der Kurzprüfung — die Schwellen (150cp / ±50cp) sind bewusst
+  // hoch, damit Tiefenunterschiede keine vorgetäuschten Verschlechterungen
+  // behaupten.
   const userBefore = userColor === 'w' ? evalBefore.scoreCp : -evalBefore.scoreCp;
   const userAfter = userColor === 'w' ? evalWrong.scoreCp : -evalWrong.scoreCp;
   const swing = userBefore - userAfter;
@@ -237,10 +265,13 @@ export async function explainWrongMove(
     wrongReasons.push(`Deine gerade gezogene Figur auf ${playedTo} geht direkt verloren.`);
   }
 
-  // Materialverlust entlang der Widerlegungs-Variante
-  const materialNet = materialNetAlongPv(fenAfterWrong, evalWrong.pv, userColor, PV_PLIES);
+  // Materialbilanz T14: Brett-Differenz zwischen Stellung VOR dem Fehlversuch
+  // und der Endstellung der Widerlegungsvariante (max. 10 Halbzüge). Ein
+  // normaler Tausch ergibt 0 — ein Zuschlag nur, wenn in der Engine-Variante
+  // tatsächlich Material verloren geht. Promotionen natürlich erfasst.
+  const materialNet = materialBalanceDiff(fenBefore, fenAfterPv(fenAfterWrong, evalWrong.pv, 10), userColor);
   if (materialNet <= -2) {
-    wrongReasons.push(`In der Folgevariante verlierst du Material im Wert von ca. ${-materialNet} Bauer${-materialNet === 1 ? '' : 'n'}.`);
+    wrongReasons.push(`In der Variante stehst du Material im Wert von ca. ${-materialNet} Bauer${-materialNet === 1 ? '' : 'n'} zurück.`);
   }
 
   // Fallback, falls die Eval-Schwelle nicht greift (z. B. positioneller Verlust)
