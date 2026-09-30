@@ -292,6 +292,99 @@ const fenMeta = parsePgnMetadata(`[Event "T"]\n[Site "Local"]\n[Date "2024.01.01
 check('Buch-Erkennung: ehrliches Eco leer statt A00 (T12)', fenMeta.eco === '' && fenMeta.openingName === 'Standard Opening', fenMeta);
 
 // ---------------------------------------------------------------------------
+section('Phase 3 — T15 (Wiederholungssystem: deterministisch, Hilfe ≠ unabhängig, Migration)');
+const {
+  INTERVALS_MS,
+  applyReview,
+  isDue,
+  isMastered,
+  formatDueIn,
+  migrateLegacySolved,
+} = require('../src/utils/reviews') as typeof import('../src/utils/reviews');
+
+const T0 = 1_700_000_000_000;
+const mkStore = (): import('../src/utils/reviews').ReviewStore => ({ version: 1, reviews: {} });
+
+// Unabhängige richtige Antworten: Treppe 1/3/7/14/30 Tage, Obergrenze 30.
+const s1 = mkStore();
+const r1 = applyReview(s1, 'g1:12', 'correct', T0);
+check('T15: erste richtige Antwort → 1 Tag', r1.intervalIdx === 1 && r1.dueAt === T0 + INTERVALS_MS[1]);
+const r2 = applyReview(s1, 'g1:12', 'correct', T0 + 86_400_000);
+check('T15: zweite richtige → 3 Tage, Zähler geführt', r2.intervalIdx === 2 && r2.attempts === 2 && r2.correct === 2);
+applyReview(s1, 'g1:12', 'correct', T0 + 2 * 86_400_000);
+applyReview(s1, 'g1:12', 'correct', T0 + 3 * 86_400_000);
+const r5 = applyReview(s1, 'g1:12', 'correct', T0 + 4 * 86_400_000);
+check('T15: fünfte richtige → 30 Tage (letztes Intervall)', r5.intervalIdx === INTERVALS_MS.length - 1);
+const r6 = applyReview(s1, 'g1:12', 'correct', T0 + 5 * 86_400_000);
+check('T15: Obergrenze bleibt 30 Tage', r6.intervalIdx === INTERVALS_MS.length - 1 && r6.dueAt === T0 + 5 * 86_400_000 + INTERVALS_MS[5]);
+
+// Fehlversuch: Lapse + kurze Wiederholung.
+const s2 = mkStore();
+applyReview(s2, 'g2:3', 'correct', T0);
+const w1 = applyReview(s2, 'g2:3', 'wrong', T0 + 1_000);
+check('T15: Fehler → Lapse + kurze Wiederholung', w1.intervalIdx === 0 && w1.lapses === 1 && w1.dueAt === T0 + 1_000 + INTERVALS_MS[0]);
+
+// Hilfe: zählt NICHT als unabhängige Lösung — kurze Wiederholung, Treppe bleibt.
+const h1 = applyReview(s2, 'g2:3', 'help', T0 + 2_000);
+check('T15: Hilfe → kurze Wiederholung ohne Intervallfortschritt', h1.intervalIdx === 0 && h1.helps === 1 && h1.attempts === 2); // attempts: 1 korrekt + 1 falsch davor
+const s3 = mkStore();
+applyReview(s3, 'g3:1', 'correct', T0);
+const h2 = applyReview(s3, 'g3:1', 'help', T0 + 1_000);
+check('T15: Hilfe bricht die Treppe nicht ab', h2.intervalIdx === 1);
+const c3 = applyReview(s3, 'g3:1', 'correct', T0 + 2_000);
+check('T15: nach Hilfe nächste richtige → 3 Tage (2 unabhängige)', c3.intervalIdx === 2 && c3.correct === 2);
+
+// Fälligkeit/Gemeistert.
+check('T15: isDue fällig/nicht fällig', isDue(s3.reviews['g3:1'], T0 + 300_000_000) === true && isDue(s3.reviews['g3:1'], T0) === false);
+check('T15: isDue ohne Eintrag = neue Karte fällig', isDue(undefined) === true);
+check('T15: isMastered erst bei 30 Tagen', isMastered(c3) === false && isMastered(s1.reviews['g1:12']) === true);
+
+// Legacy-Migration: 7-Tage-Intervall OHNE erfundene Historie, idempotent.
+const s4 = mkStore();
+const migrated = migrateLegacySolved(s4, ['g4:7', 'g4:9'], T0);
+const t15Legacy = s4.reviews['g4:7'];
+check('T15: Legacy-Migration 7-Tage-Intervall ohne Historie', migrated === 2 && t15Legacy.intervalIdx === 3 && t15Legacy.legacy === true && t15Legacy.attempts === 0 && t15Legacy.correct === 0 && t15Legacy.dueAt === T0 + INTERVALS_MS[3]);
+check('T15: Migration idempotent (bestehende Keys bleiben)', migrateLegacySolved(s4, ['g4:7'], T0) === 0);
+check('T15: formatDueIn Texte', formatDueIn(undefined) === 'neu' && formatDueIn(s4.reviews['g4:7'], T0).includes('7 Tag'));
+
+// ---------------------------------------------------------------------------
+section('Phase 3 — T16 (Pipeline-Kern: Fenster, Filter, Quell-ID, Patch/Queue)');
+const {
+  monthsForWindow,
+  isSupportedGame,
+  sourceIdOf,
+  applyJobPatch,
+  nextQueuedJob,
+  emptyPipelineData,
+} = require('../electron/chesscomPipelineCore') as typeof import('../electron/chesscomPipelineCore');
+
+const SEP30 = Date.UTC(2026, 8, 30, 12); // 2026-09-30
+const t16Months = monthsForWindow(SEP30, 30);
+check('T16: 30-Tage-Fenster umfasst Sep + Aug 2026', t16Months.length === 2 && t16Months.some((m) => m.year === 2026 && m.month === 9) && t16Months.some((m) => m.year === 2026 && m.month === 8));
+const t16Base = { pgn: '1. e4 e5 2. Nf3 *', white: 'A', black: 'B', result: '*' } as import('../electron/chesscom').ChessComGameSummary;
+check('T16: isSupportedGame nur beendete Standardpartien', isSupportedGame({ ...t16Base, rules: 'chess', endTime: 5 }) && !isSupportedGame({ ...t16Base, rules: 'chess960', endTime: 5 }) && !isSupportedGame({ ...t16Base, rules: 'chess' }));
+check('T16: sourceIdOf Präferenz uuid → url → hash', sourceIdOf({ ...t16Base, uuid: 'u1' }) === 'uuid:u1' && sourceIdOf({ ...t16Base, url: 'https://x/1' }) === 'url:https://x/1' && sourceIdOf(t16Base).startsWith('hash:'));
+const t16Job = { id: 'j1', username: 'A', status: 'queued' as const, games: [1, 2, 3, 4, 5].map((n) => ({ sourceId: `s${n}`, pgn: `pgn${n}` })), cursor: 0, savedCount: 0, failedCount: 0, createdAt: 1, updatedAt: 1 };
+applyJobPatch(t16Job, { savedDelta: 2, cursorSet: 3, failedDelta: 1 }, 100);
+check('T16: Patch — Deltas + Cursor (geklemmt auf games.length) + Zeitstempel', t16Job.savedCount === 2 && t16Job.failedCount === 1 && t16Job.cursor === 3 && t16Job.updatedAt === 100);
+const t16Clamp = { ...t16Job, cursor: 0 };
+applyJobPatch(t16Clamp, { cursorSet: 99 }, 101);
+check('T16: Cursor-Clamp auf Partieanzahl', t16Clamp.cursor === 5);
+const t16Analyzing = { ...t16Job, status: 'analyzing' as const };
+applyJobPatch(t16Analyzing, { status: 'queued' }, 101);
+check('T16: Requeue aus analyzing erlaubt (App-Neustart)', t16Analyzing.status === 'queued');
+const t16Saved = { ...t16Job, status: 'saved' as const };
+applyJobPatch(t16Saved, { status: 'queued' }, 102);
+check('T16: fertige Jobs nicht requeuable', t16Saved.status === 'saved');
+const t16Queue = nextQueuedJob([
+  { ...t16Job, id: 'b', createdAt: 5, status: 'queued' as const },
+  { ...t16Job, id: 'a', createdAt: 2, status: 'queued' as const },
+  { ...t16Job, id: 'c', createdAt: 1, status: 'analyzing' as const },
+]);
+check('T16: ältester queued-Job zuerst, analyzing bleibt außen', t16Queue?.id === 'a');
+check('T16: leere Pipeline leer', emptyPipelineData().jobs.length === 0);
+
+// ---------------------------------------------------------------------------
 console.log(`\n════════════════════════════════`);
 console.log(`Ergebnis: ${passed} bestanden, ${failed} fehlgeschlagen`);
 console.log(`════════════════════════════════`);

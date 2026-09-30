@@ -6,6 +6,8 @@
 export interface ChessComGameSummary {
   pgn: string;
   url?: string;
+  uuid?: string;
+  rules?: string;
   timeClass?: string;
   timeControl?: string;
   endTime?: number;
@@ -23,6 +25,8 @@ interface ChessComPlayerInfo {
 
 interface ChessComApiGame {
   url?: string;
+  uuid?: string;
+  rules?: string;
   pgn?: string;
   time_control?: string | number;
   time_class?: string;
@@ -40,6 +44,75 @@ function parseTag(pgn: string, tag: string): string | undefined {
   return match && match[1] ? match[1] : undefined;
 }
 
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * T17: Fetch mit begrenztem Backoff — 429 (chess.com drosselt parallele
+ * Requests) wird bis zu 2× wiederholt, Retry-After wird respektiert;
+ * andere Netzwerkfehler werden einmalig wiederholt. Timeouts bleiben terminal.
+ */
+async function fetchJsonWithBackoff(url: string): Promise<Response> {
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    try {
+      const response = await fetch(url, {
+        headers: {
+          'User-Agent': USER_AGENT,
+          Accept: 'application/json',
+        },
+        signal: controller.signal,
+      });
+      if (response.status === 429 && attempt < 2) {
+        const retryAfter = Number(response.headers.get('retry-after'));
+        const delay =
+          Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter * 1000, 10000) : (attempt + 1) * 1500;
+        await sleep(delay);
+        lastError = new Error('Chess.com hat die Anfrage gedrosselt (429).');
+        continue;
+      }
+      return response;
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw new Error('Timeout beim Laden der chess.com-Daten.');
+      }
+      lastError = err;
+      if (attempt < 2) {
+        await sleep((attempt + 1) * 1000);
+      }
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Chess.com-Anfrage fehlgeschlagen.');
+}
+
+/** T17: Profil-Existenz-Check — 404 des Monatsarchivs ≠ „alles bereits geladen“. */
+export async function fetchUserProfile(username: string): Promise<{ exists: boolean; name?: string }> {
+  const cleanName = username.trim();
+  if (!cleanName) {
+    return { exists: false };
+  }
+  const url = `https://api.chess.com/pub/player/${encodeURIComponent(cleanName)}`;
+  try {
+    const response = await fetchJsonWithBackoff(url);
+    if (response.status === 404) {
+      return { exists: false };
+    }
+    if (!response.ok) {
+      throw new Error(`Chess.com-Profil konnte nicht geprüft werden (HTTP ${response.status}).`);
+    }
+    const payload = (await response.json()) as { username?: string };
+    return { exists: true, name: payload.username };
+  } catch {
+    // Profil-Check ist best-effort: bei Netzwerkprobleen nicht fälschlich
+    // behaupten, der Nutzer existiere nicht — der eigentliche Abruf meldet
+    // den Fehler dann ohnehin.
+    return { exists: true };
+  }
+}
+
 export async function fetchMonthlyGames(username: string, year: number, month: number): Promise<ChessComGameSummary[]> {
   const cleanName = username.trim();
   if (!cleanName) {
@@ -48,27 +121,17 @@ export async function fetchMonthlyGames(username: string, year: number, month: n
 
   const url = `https://api.chess.com/pub/player/${encodeURIComponent(cleanName)}/games/${year}/${String(month).padStart(2, '0')}`;
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
+  const response = await fetchJsonWithBackoff(url);
 
-  try {
-    const response = await fetch(url, {
-      headers: {
-        'User-Agent': USER_AGENT,
-        Accept: 'application/json',
-      },
-      signal: controller.signal,
-    });
-
-    if (response.status === 404) {
-      return []; // Kein Archiv für diesen Monat = keine Partien
-    }
-    if (response.status === 403) {
-      throw new Error('Chess.com hat die Anfrage abgelehnt (403). Bitte später erneut versuchen.');
-    }
-    if (!response.ok) {
-      throw new Error(`Chess.com-Monatsarchiv konnte nicht geladen werden (HTTP ${response.status}).`);
-    }
+  if (response.status === 404) {
+    return []; // Kein Archiv für diesen Monat = keine Partien
+  }
+  if (response.status === 403) {
+    throw new Error('Chess.com hat die Anfrage abgelehnt (403). Bitte später erneut versuchen.');
+  }
+  if (!response.ok) {
+    throw new Error(`Chess.com-Monatsarchiv konnte nicht geladen werden (HTTP ${response.status}).`);
+  }
 
     const payload = (await response.json()) as { games?: ChessComApiGame[] };
     const games = Array.isArray(payload.games) ? payload.games : [];
@@ -82,6 +145,8 @@ export async function fetchMonthlyGames(username: string, year: number, month: n
       summaries.push({
         pgn: game.pgn,
         url: game.url,
+        uuid: game.uuid,
+        rules: game.rules,
         timeClass: game.time_class,
         timeControl: typeof game.time_control === 'string' ? game.time_control : undefined,
         endTime: game.end_time,
@@ -92,15 +157,7 @@ export async function fetchMonthlyGames(username: string, year: number, month: n
       });
     }
 
-    // Neueste zuerst (end_time absteigend)
-    summaries.sort((a, b) => (b.endTime || 0) - (a.endTime || 0));
-    return summaries;
-  } catch (err: unknown) {
-    if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error('Timeout beim Laden des chess.com-Monatsarchivs.');
-    }
-    throw err;
-  } finally {
-    clearTimeout(timeout);
-  }
+  // Neueste zuerst (end_time absteigend)
+  summaries.sort((a, b) => (b.endTime || 0) - (a.endTime || 0));
+  return summaries;
 }

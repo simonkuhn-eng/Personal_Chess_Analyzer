@@ -7,6 +7,7 @@ import { Chessboard } from './Chessboard';
 import { sounds } from '../utils/sound';
 import { explainWrongMove, MoveExplanation } from '../utils/moveExplanation';
 import { judgeTrainingAttempt, TrainingJudgement } from '../utils/trainingJudge';
+import { ReviewOutcome, ReviewStore, applyReview, formatDueIn, loadReviews, saveReviews } from '../utils/reviews';
 import { CheckCircle2, AlertCircle, Eye, ArrowRight, X, Lightbulb, Play, RotateCcw, Undo2, Waypoints } from 'lucide-react';
 import { useLinePlayback } from '../hooks/useLinePlayback';
 
@@ -33,6 +34,20 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
         && (m.evalBefore.bestMoveUci || '').length >= 4
     );
   }, [game, targetPlayer]);
+
+  // T15: gemeinsame Review-Persistenz — gleiche Karten-IDs wie das Deck
+  // (`gameId:ply`), damit Partie-Modal und Deck EINEN konsistenten
+  // Lernfortschritt teilen statt getrennt zu zählen.
+  const [store, setStore] = useState<ReviewStore>(() => loadReviews(targetPlayer));
+  const helpedRef = useRef(false);
+  const recordReview = (key: string, outcome: ReviewOutcome) => {
+    setStore((prev) => {
+      const next: ReviewStore = { version: 1, reviews: { ...prev.reviews } };
+      applyReview(next, key, outcome);
+      saveReviews(targetPlayer, next);
+      return next;
+    });
+  };
 
   const [currentIndex, setCurrentIndex] = useState(0);
   const [userSuccess, setUserSuccess] = useState<boolean | null>(null);
@@ -94,6 +109,7 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
 
     setLastTrainingMove(null);
     setHintVisible(false);
+    helpedRef.current = false; // T15: neues Puzzle → Hilfsflag zurücksetzen
     setPlayedArrowVisible(false);
     setExplanation(null);
     setExplanationLoading(false);
@@ -171,12 +187,19 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
       setUserSuccess(true);
       setAcceptedReason(judgement.verdict.kind === 'accepted' ? judgement.verdict.reason : null);
       sounds.playSuccess();
+      // T15: unabhängige richtige Antwort verlängert das Intervall; mit
+      // Hinweis/Lösung nur kurze Wiederholung. Enginefehler zählen nicht.
+      recordReview(`${game.id}:${currentPuzzle.ply}`, helpedRef.current ? 'help' : 'correct');
+      helpedRef.current = false;
       confetti({
         particleCount: 70,
         spread: 60,
         origin: { y: 0.6 },
       });
     } else {
+      // T15: unabhängiger Fehlversuch = Lapse (kurze Wiederholung).
+      recordReview(`${game.id}:${currentPuzzle.ply}`, 'wrong');
+      helpedRef.current = false;
       setUserSuccess(false);
       sounds.playBlunder();
       setLastWrongUci(playedUci);
@@ -248,10 +271,12 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
 
   const handleRevealSolution = () => {
     setRevealed(true);
+    helpedRef.current = true; // T15: Lösung gezeigt = unterstützte Antwort
   };
 
   const handleHint = () => {
     setHintVisible(true);
+    helpedRef.current = true; // T15: Hinweis = unterstützte Antwort
   };
 
   const bestMoveFrom = currentPuzzle.evalBefore.bestMoveUci.substring(0, 2);
@@ -287,7 +312,7 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
               </span>
             </h2>
             <div className="training-turn">
-              Zug {Math.floor((currentPuzzle.ply - 1) / 2) + 1} • {currentPuzzle.color === 'w' ? 'Weiß' : 'Schwarz'} ist am Zug
+              Zug {currentPuzzle.moveNumber} • {currentPuzzle.color === 'w' ? 'Weiß' : 'Schwarz'} ist am Zug
             </div>
           </div>
           <button className="btn-icon" onClick={onClose}>
@@ -356,7 +381,10 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
                 }}
               >
                 <CheckCircle2 size={22} />
-                <span>{acceptedReason ? `Richtig! ${acceptedReason}` : 'Perfekt gelöst! Das ist der stärkste Zug in dieser Stellung.'}</span>
+                <span>
+                  {acceptedReason ? `Richtig! ${acceptedReason}` : 'Perfekt gelöst! Das ist der stärkste Zug in dieser Stellung.'}
+                  {` Nächste Wiederholung: ${formatDueIn(store.reviews[`${game.id}:${currentPuzzle.ply}`])}`}
+                </span>
               </div>
             )}
 

@@ -482,6 +482,9 @@ export class ChessDatabase {
               winChanceDrop: move.winChanceDrop,
               date: game.date,
               openingName: game.openingName || game.eco,
+              // T18: Beleg-Verweis — Position vor dem Fehler = ply - 1
+              gameId: game.id,
+              ply: move.ply,
             });
           }
 
@@ -496,6 +499,9 @@ export class ChessDatabase {
               date: game.date,
               openingName: game.openingName || game.eco,
               color: userColor,
+              // T18: Beleg-Verweis — Position vor dem Fehler = ply - 1
+              gameId: game.id,
+              ply: move.ply,
             };
           }
         }

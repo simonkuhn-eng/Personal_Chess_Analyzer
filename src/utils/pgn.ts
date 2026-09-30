@@ -122,6 +122,14 @@ export function extractMovesFromPgn(pgnText: string): {
   const fenMatch = pgnText.match(/\[FEN\s+"([^"]+)"\]/);
   const simulator = fenMatch ? new Chess(fenMatch[1]) : new Chess();
 
+  // T17: echte Zugnummern — SetUp-Partien starten nicht bei Zug 1 (FEN
+  // "… w - - 0 42" → erster Zug ist 42). Standard: Zug 1, Weiß beginnt.
+  const fenParts = (fenMatch ? fenMatch[1] : 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1')
+    .trim()
+    .split(/\s+/);
+  const startFullmove = Math.max(1, parseInt(fenParts[5], 10) || 1);
+  const startColor = fenParts[1] === 'b' ? 'b' : 'w';
+
   const history = chess.history({ verbose: true });
   const moves = [];
 
@@ -149,7 +157,7 @@ export function extractMovesFromPgn(pgnText: string): {
       isCheck: simulator.inCheck(),
       isCheckmate: simulator.isCheckmate(),
       ply: i + 1,
-      moveNumber: Math.floor(i / 2) + 1,
+      moveNumber: startFullmove + Math.floor((i + (startColor === 'b' ? 1 : 0)) / 2),
     });
   }
 

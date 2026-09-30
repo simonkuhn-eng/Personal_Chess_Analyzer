@@ -50,11 +50,38 @@ export interface ElectronAPI {
   };
   chesscom: {
     fetchGames: (username: string, year: number, month: number) => Promise<ChessComGameSummary[]>;
+    fetchUserProfile: (username: string) => Promise<{ exists: boolean; name?: string }>;
+    // T16: persistierte Pipeline
+    listJobs: () => Promise<PipelineDataInfo>;
+    createJob: (username: string, daysWindow: number) => Promise<{ job: PipelineJobInfo; created: boolean }>;
+    claimNextJob: () => Promise<PipelineJobInfo | null>;
+    markJob: (id: string, patch: { savedDelta?: number; failedDelta?: number; cursorSet?: number; status?: 'queued' | 'analyzing' | 'saved' | 'failed' | 'cancelled'; lastError?: string }) => Promise<PipelineJobInfo | null>;
+    cancelJob: (id: string) => Promise<PipelineJobInfo | null>;
   };
   settings: {
     get: () => Promise<AppSettings | null>;
     save: (settings: Partial<AppSettings>) => Promise<AppSettings>;
   };
+}
+
+export interface PipelineJobInfo {
+  id: string;
+  username: string;
+  status: 'queued' | 'analyzing' | 'saved' | 'failed' | 'cancelled';
+  games: { sourceId: string; pgn: string }[];
+  cursor: number;
+  savedCount: number;
+  failedCount: number;
+  lastError?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PipelineDataInfo {
+  version: 1;
+  knownIds: string[];
+  lastSync?: { username: string; at: number; savedCount: number; failedCount: number; newCount: number };
+  jobs: PipelineJobInfo[];
 }
 
 declare global {

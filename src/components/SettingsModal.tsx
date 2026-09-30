@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AppSettings } from '../types/chess';
-import { X, FolderOpen, FileCode, CheckCircle, AlertTriangle, Save } from 'lucide-react';
+import { X, FolderOpen, FileCode, CheckCircle, AlertTriangle, Save, CloudDownload } from 'lucide-react';
 
 interface SettingsModalProps {
   settings: AppSettings;
@@ -25,6 +25,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  // T16: chess.com-Pipeline — letzter erfolgreicher Sync + Retry-Aktion
+  const [lastSync, setLastSync] = useState<{ username: string; at: number; savedCount: number; failedCount: number; newCount: number } | null>(null);
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [syncMsg, setSyncMsg] = useState<string | null>(null);
+  useEffect(() => {
+    const api = window.electronAPI;
+    if (!api?.chesscom.listJobs) return;
+    api.chesscom.listJobs().then((data) => setLastSync(data.lastSync || null)).catch(() => undefined);
+  }, []);
+  const handleRetrySync = async () => {
+    const api = window.electronAPI;
+    if (!api?.chesscom.createJob || syncBusy) return;
+    setSyncBusy(true);
+    setSyncMsg(null);
+    try {
+      await api.chesscom.createJob(settings.playerName.trim(), 30);
+      window.dispatchEvent(new Event('pca-pipeline-kick'));
+      setSyncMsg('Hintergrund-Sync gestartet — neue Partien erscheinen automatisch im Archiv.');
+    } catch (err) {
+      setSyncMsg(`Fehler: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSyncBusy(false);
+    }
+  };
 
   /**
    * T05: Erfolg wird erst gemeldet, wenn die Persistenz ERFOLGREICH war —
@@ -161,6 +186,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onChange={(e) => setSoundEnabled(e.target.checked)}
               style={{ width: '18px', height: '18px', accentColor: '#81b64c', cursor: 'pointer' }}
             />
+          </div>
+
+          {/* T16: chess.com-Pipeline — letzter Sync + Retry */}
+          <div style={{ marginTop: '18px', paddingTop: '14px', borderTop: '1px solid #2e2b24' }}>
+            <div style={{ fontWeight: 600, fontSize: '0.9rem', color: '#ffffff', marginBottom: '4px' }}>chess.com-Synchronisation</div>
+            <div style={{ fontSize: '0.78rem', color: '#a8a6a0', marginBottom: '10px', lineHeight: '1.4' }}>
+              {lastSync
+                ? `Letzter erfolgreicher Sync: ${new Date(lastSync.at).toLocaleString('de-DE')} — ${lastSync.newCount} neu gespeichert, ${lastSync.failedCount} fehlgeschlagen (${lastSync.username}).`
+                : 'Noch kein automatischer Sync durchgeführt. Neue Partien werden als Hintergrund-Job analysiert.'}
+            </div>
+            <button className="btn-secondary" onClick={handleRetrySync} disabled={syncBusy || !settings.playerName.trim()} style={{ width: '100%' }}>
+              <CloudDownload size={16} />
+              <span>{syncBusy ? 'Startet …' : lastSync ? 'Erneut synchronisieren' : 'Jetzt synchronisieren'}</span>
+            </button>
+            {syncMsg && <div style={{ fontSize: '0.78rem', color: '#a8a6a0', marginTop: '6px' }}>{syncMsg}</div>}
           </div>
 
           {/* Save Button */}

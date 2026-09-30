@@ -1,5 +1,5 @@
 import React from 'react';
-import { PlayerStats } from '../types/chess';
+import { MissedIdea, PlayerStats } from '../types/chess';
 import { Target, TrendingUp, AlertTriangle, ShieldCheck, BookOpen, Brain, Sparkles, LineChart, Timer, Gauge, Eye, Skull } from 'lucide-react';
 import { MISSED_IDEA_LABELS } from '../utils/moveInsights';
 
@@ -8,9 +8,14 @@ const IDEA_LABELS: Record<string, string> = MISSED_IDEA_LABELS;
 interface AnalyticsDashboardProps {
   stats: PlayerStats | null;
   targetPlayer: string;
+  /** T18: Diagnose → Beleg: Partie an der Position VOR dem Fehler öffnen. */
+  onOpenGameAt: (gameId: string, ply: number) => void;
+  /** T18: Diagnose → Training: gefiltertes Üben (Motiv/Eröffnung). */
+  onTrainMotif: (idea: MissedIdea) => void;
+  onTrainOpening: (name: string) => void;
 }
 
-export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, targetPlayer }) => {
+export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, targetPlayer, onOpenGameAt, onTrainMotif, onTrainOpening }) => {
   if (!stats || stats.totalGames === 0) {
     return (
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: '#a8a6a0' }}>
@@ -206,7 +211,13 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
               <div style={{ fontSize: '0.78rem', color: '#a8a6a0' }}>Ø %-Punkte Gewinnchance pro Fehler</div>
             </div>
             {stats.worstError && (
-              <div>
+              <div
+                onClick={() => {
+                  if (stats.worstError?.gameId && stats.worstError.ply !== undefined) onOpenGameAt(stats.worstError.gameId, stats.worstError.ply - 1);
+                }}
+                style={{ cursor: stats.worstError.gameId ? 'pointer' : 'default' }}
+                title={stats.worstError.gameId ? 'Beleg öffnen — Partie an der Position vor diesem Fehler' : undefined}
+              >
                 <div style={{ fontSize: '1.6rem', fontWeight: 800, color: '#ff7b78' }}>
                   {stats.worstError.san} <span style={{ fontSize: '0.9rem', fontWeight: 600 }}>({Math.round(stats.worstError.winChanceDrop)}%)</span>
                 </div>
@@ -380,6 +391,9 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
             <div style={{ color: '#a8a6a0', fontSize: '0.84rem' }}>Noch keine Fehlerzüge analysiert.</div>
           ) : (
             <>
+              <div style={{ fontSize: '0.78rem', color: '#7d7b74', marginBottom: '10px' }}>
+                Stichprobe: {stats.overlookedIdeas.total} Fehlerzüge aus {stats.totalGames} Partien — Klick auf ein Motiv übt gezielt, Klick auf ein Beispiel öffnet die Partie vor dem Fehler.
+              </div>
               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '14px' }}>
                 {(['mate', 'capture', 'fork', 'check', 'quiet'] as const).map((idea) => {
                   const count = stats.overlookedIdeas.counts[idea];
@@ -388,6 +402,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
                   return (
                     <div
                       key={idea}
+                      onClick={() => onTrainMotif(idea)}
                       style={{
                         background: '#24231e',
                         border: `1px solid ${isTop ? '#81b64c' : '#2e2b24'}`,
@@ -395,16 +410,30 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
                         padding: '8px 12px',
                         fontSize: '0.8rem',
                         color: '#e0dfdb',
+                        cursor: 'pointer',
                       }}
+                      title="Diese Fehler üben — gefiltertes Training"
                     >
                       <strong style={{ color: isTop ? '#81b64c' : '#ffffff' }}>{count}x</strong> {IDEA_LABELS[idea]}
                     </div>
                   );
                 })}
               </div>
+              {stats.overlookedIdeas.total > 0 && (() => {
+                const topIdea = Object.entries(stats.overlookedIdeas.counts).sort((a, b) => b[1] - a[1])[0]?.[0] as MissedIdea | undefined;
+                return topIdea ? (
+                  <button className="btn-secondary" onClick={() => onTrainMotif(topIdea)} style={{ marginBottom: '12px', padding: '8px 14px' }}>
+                    <Target size={16} />
+                    <span>Diese Fehler üben ({IDEA_LABELS[topIdea]})</span>
+                  </button>
+                ) : null;
+              })()}
               {stats.overlookedIdeas.examples.map((ex, idx) => (
                 <div
                   key={idx}
+                  onClick={() => {
+                    if (ex.gameId && ex.ply !== undefined) onOpenGameAt(ex.gameId, ex.ply - 1);
+                  }}
                   style={{
                     display: 'flex',
                     alignItems: 'baseline',
@@ -415,7 +444,9 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
                     border: '1px solid #2e2b24',
                     marginBottom: '6px',
                     fontSize: '0.82rem',
+                    cursor: ex.gameId ? 'pointer' : 'default',
                   }}
+                  title={ex.gameId ? 'Beleg öffnen — Partie an der Position vor diesem Fehler' : undefined}
                 >
                   <span style={{ color: '#7d7b74', minWidth: '58px' }}>Zug {ex.moveNumber}</span>
                   <span style={{ color: '#ff7b78', fontWeight: 700 }}>{ex.san}</span>
@@ -547,7 +578,13 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
             <tbody>
               {stats.variationStats.map((v, idx) => (
                 <tr key={idx} style={{ borderBottom: '1px solid #24231e' }}>
-                  <td style={{ padding: '10px 12px', fontWeight: 600, color: '#ffffff' }}>{v.variation}</td>
+                  <td
+                    style={{ padding: '10px 12px', fontWeight: 600, color: '#ffffff', cursor: 'pointer' }}
+                    onClick={() => onTrainOpening(v.variation)}
+                    title="Diese Variante üben — gefiltertes Training"
+                  >
+                    {v.variation}
+                  </td>
                   <td style={{ padding: '10px 12px', color: '#cbc9c4' }}>{v.games}</td>
                   <td style={{ padding: '10px 12px', color: '#ff7b78', fontWeight: 700 }}>{v.blunders}</td>
                   <td style={{ padding: '10px 12px', color: '#ff7b78', fontWeight: 700 }}>{v.blundersPerGame.toFixed(2)}</td>

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { GameAnalysis, AppSettings, PlayerStats, ArchiveItem } from './types/chess';
+import { GameAnalysis, AppSettings, PlayerStats, ArchiveItem, MissedIdea } from './types/chess';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Chessboard } from './components/Chessboard';
 import { EvalBar } from './components/EvalBar';
@@ -15,6 +15,7 @@ import { AnalyticsDashboard } from './components/AnalyticsDashboard';
 import { SettingsModal } from './components/SettingsModal';
 import { TopMovesPanel } from './components/TopMovesPanel';
 import { sounds } from './utils/sound';
+import { analyzePgnGame } from './utils/analyzeGame';
 import {
   Sparkles,
   FolderKanban,
@@ -203,20 +204,98 @@ export const App: React.FC = () => {
     }
   };
 
+  // T16: chess.com-Pipeline-Driver — persistierte Jobs seriell abarbeiten:
+  // claim → je Partie Analyse + Save + markJob → 'saved'. Abbruch (Settings-
+  // Wechsel/Unmount) requeued 'analyzing' (Guard in markJob) → Fortsetzung
+  // beim nächsten Driver-Lauf bzw. App-Neustart (resumeStaleJobs). Ein
+  // Analysefehler markiert 'failed', OHNE bereits gespeicherte Partien zu
+  // verlieren (Cursor bleibt für den Retry in den Einstellungen).
+  const [pipelineTick, setPipelineTick] = useState(0);
+  const pipelineJobRef = useRef<string | null>(null);
+  const refreshDataRef = useRef(refreshData);
+  useEffect(() => {
+    refreshDataRef.current = refreshData;
+  });
+
+  useEffect(() => {
+    const kick = () => setPipelineTick((tick) => tick + 1);
+    window.addEventListener('pca-pipeline-kick', kick);
+    return () => window.removeEventListener('pca-pipeline-kick', kick);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const drive = async () => {
+      const api = getElectron();
+      if (!api?.chesscom.claimNextJob || !api.chesscom.markJob) return;
+      for (;;) {
+        if (cancelled) return;
+        let job: Awaited<ReturnType<typeof api.chesscom.claimNextJob>> = null;
+        try {
+          job = await api.chesscom.claimNextJob();
+        } catch {
+          return; // IPC-Fehler — Driver stilllegen, kein Endlosloop
+        }
+        if (!job || cancelled) return;
+        pipelineJobRef.current = job.id;
+        try {
+          for (let index = job.cursor; index < job.games.length; index++) {
+            if (cancelled) return; // Cleanup requeued den Job
+            const entry = job.games[index];
+            const analysis = await analyzePgnGame(entry.pgn, settings.engineDepth, undefined, () => cancelled);
+            await api.db.saveGame(analysis);
+            await api.chesscom.markJob(job.id, { savedDelta: 1, cursorSet: index + 1 });
+          }
+          await api.chesscom.markJob(job.id, { status: 'saved' });
+          void refreshDataRef.current();
+        } catch (err) {
+          if (cancelled) return;
+          void api.chesscom
+            .markJob(job.id, { status: 'failed', lastError: err instanceof Error ? err.message : String(err) })
+            .catch(() => undefined);
+          break; // kein Endlos-Retry — Retry-Aktion in den Einstellungen
+        } finally {
+          pipelineJobRef.current = null;
+        }
+      }
+    };
+    void drive();
+    return () => {
+      cancelled = true;
+      const jobId = pipelineJobRef.current;
+      if (jobId) {
+        // Requeue nur aus 'analyzing' erlaubt (markJob-Guard) — fertige/failed Jobs unberührt.
+        void getElectron()?.chesscom.markJob(jobId, { status: 'queued' })?.catch(() => undefined);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pipelineTick, settings.engineDepth]);
+
   const handleReanalyze = () => {
     if (!currentGame) return;
     setReanalyzePgn(currentGame.pgn);
     setIsImportOpen(true);
   };
 
-  // Open game from archive
-  const handleOpenGame = async (id: string) => {
+  // T18: Diagnostik → gefiltertes Training (Motiv/Eröffnung)
+  const [trainingFilter, setTrainingFilter] = useState<{ motif?: MissedIdea; opening?: string } | null>(null);
+  const handleTrainMotif = (idea: MissedIdea) => {
+    setTrainingFilter({ motif: idea });
+    setActiveTab('training');
+  };
+  const handleTrainOpening = (name: string) => {
+    setTrainingFilter({ opening: name });
+    setActiveTab('training');
+  };
+
+  // Open game from archive (T18: startPly — Diagnose öffnet die Position VOR dem Fehler)
+  const handleOpenGame = async (id: string, startPly = 0) => {
     const api = getElectron();
     if (api) {
       const fullGame = await api.db.getGame(id);
       if (fullGame) {
         setCurrentGame(fullGame);
-        setCurrentPly(0);
+        setCurrentPly(startPly);
         const isUserBlack =
           fullGame.black.toLowerCase().includes(settings.playerName.toLowerCase()) &&
           !fullGame.white.toLowerCase().includes(settings.playerName.toLowerCase());
@@ -480,14 +559,23 @@ export const App: React.FC = () => {
           <AnalyticsDashboard
             stats={playerStats}
             targetPlayer={settings.playerName}
+            onOpenGameAt={(gameId, ply) => void handleOpenGame(gameId, ply)}
+            onTrainMotif={handleTrainMotif}
+            onTrainOpening={handleTrainOpening}
           />
         )}
 
         {activeTab === 'training' && (
-          <TrainingDeckView games={trainingGames} targetPlayer={settings.playerName} />
+          <TrainingDeckView
+            games={trainingGames}
+            targetPlayer={settings.playerName}
+            motifFilter={trainingFilter?.motif ?? null}
+            openingFilter={trainingFilter?.opening ?? null}
+            onClearFilter={() => setTrainingFilter(null)}
+          />
         )}
 
-        {activeTab === 'openings' && <OpeningTrainerView />}
+        {activeTab === 'openings' && <OpeningTrainerView targetPlayer={settings.playerName} />}
         </ErrorBoundary>
       </main>
 

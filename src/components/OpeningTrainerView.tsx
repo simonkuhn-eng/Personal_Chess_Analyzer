@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookOpen, CheckCircle2, Crown, Lightbulb, RotateCcw, Sparkles, Swords, XCircle } from 'lucide-react';
 import { Chess, Move, Square } from 'chess.js';
+import { ReviewOutcome, ReviewStore, applyReview, formatDueIn, loadReviews, saveReviews } from '../utils/reviews';
 import { Chessboard } from './Chessboard';
 import { EvalBar } from './EvalBar';
 import { Deviation, RepertoireLine, REPERTOIRE_LINES } from '../data/repertoire';
@@ -82,7 +83,12 @@ function masteryKey(line: RepertoireLine, dev: Deviation) {
   return `${line.id}:${dev.atPly}:${dev.uci}`;
 }
 
-export const OpeningTrainerView: React.FC = () => {
+interface OpeningTrainerViewProps {
+  /** T15: Reviews werden pro Profil gespeichert (gleicher Namespace wie Deck/Modal). */
+  targetPlayer: string;
+}
+
+export const OpeningTrainerView: React.FC<OpeningTrainerViewProps> = ({ targetPlayer }) => {
   const [line, setLine] = useState<RepertoireLine>(REPERTOIRE_LINES[0]);
   const [mode, setMode] = useState<Mode>('abweichungen');
   const [fen, setFen] = useState(START_FEN);
@@ -94,6 +100,21 @@ export const OpeningTrainerView: React.FC = () => {
   const [devNote, setDevNote] = useState<Deviation | null>(null);
   const [madeMistake, setMadeMistake] = useState(false);
   const [mastery, setMastery] = useState<Record<string, number>>(() => loadMastery());
+  // T15: Trainer-Zweige schreiben in dieselbe Review-Persistenz wie Deck/Modal
+  // (eigene Key-Form lineId:ply:uci) — Lernfortschritt bleibt profilgebunden.
+  const [reviews, setReviews] = useState<ReviewStore>(() => loadReviews(targetPlayer));
+  const recordReview = useCallback((key: string, outcome: ReviewOutcome) => {
+    setReviews((prev) => {
+      const next: ReviewStore = { version: 1, reviews: { ...prev.reviews } };
+      applyReview(next, key, outcome);
+      saveReviews(targetPlayer, next);
+      return next;
+    });
+  }, [targetPlayer]);
+
+  useEffect(() => {
+    setReviews(loadReviews(targetPlayer));
+  }, [targetPlayer]);
   // Freies Spiel
   const [engineThinking, setEngineThinking] = useState(false);
   const [evalCp, setEvalCp] = useState<number | null>(null);
@@ -182,7 +203,9 @@ export const OpeningTrainerView: React.FC = () => {
       saveMastery(next);
       return next;
     });
-  }, []);
+    // T15: unabhängige richtige Antwort (ohne Hinweis) verlängert das Intervall.
+    recordReview(key, 'correct');
+  }, [recordReview]);
 
   const resetMastery = useCallback((key: string) => {
     setMastery((prev) => {
@@ -191,7 +214,9 @@ export const OpeningTrainerView: React.FC = () => {
       saveMastery(next);
       return next;
     });
-  }, []);
+    // T15: unabhängiger Fehlversuch = Lapse — zurück auf kurze Wiederholung.
+    recordReview(key, 'wrong');
+  }, [recordReview]);
 
   /** Wählt die Abweichung mit der niedrigsten Meisterschaft (kleine Wiederholungslogik). */
   const pickDeviation = useCallback(
@@ -438,12 +463,14 @@ export const OpeningTrainerView: React.FC = () => {
     runEngineTurn((finished) => {
       if (!finished || gen !== boardGenRef.current) return;
       // T11: auch hier gilt — Hinweise verhindern den Meisterschaftspunkt.
-      if (devNote && !madeMistake && !usedHintRef.current) {
-        bumpMastery(masteryKey(line, devNote));
+      if (devNote && !madeMistake) {
+        // T15: mit Hinweis nur kurze Wiederholung, ohne Hinweis Intervall +1.
+        if (usedHintRef.current) recordReview(masteryKey(line, devNote), 'help');
+        else bumpMastery(masteryKey(line, devNote));
       }
       setFeedback('complete');
     });
-  }, [runEngineTurn, devNote, madeMistake, line, bumpMastery]);
+  }, [runEngineTurn, devNote, madeMistake, line, bumpMastery, recordReview]);
 
   // Freies Spiel: Engine startet (bzw. zieht bei Schwarz zuerst) — mit Pause.
   // T10: freePlayRestartGen löst den Effekt auch beim "Neue Partie"-Button aus.
@@ -520,8 +547,10 @@ export const OpeningTrainerView: React.FC = () => {
         setQueue(advanced.rest);
         setFen(safeFen(chess));
         // T11: Hinweis-Nutzung verhindert den unabhängigen Meisterschaftspunkt.
-        if (advanced.complete && devNote && !madeMistake && !usedHintRef.current) {
-          bumpMastery(masteryKey(line, devNote));
+        if (advanced.complete && devNote && !madeMistake) {
+          // T15: mit Hinweis nur kurze Wiederholung, ohne Hinweis Intervall +1.
+          if (usedHintRef.current) recordReview(masteryKey(line, devNote), 'help');
+          else bumpMastery(masteryKey(line, devNote));
         }
         setFeedback(advanced.complete ? 'complete' : 'correct');
       }, OPPONENT_DELAY_MS);
@@ -536,8 +565,10 @@ export const OpeningTrainerView: React.FC = () => {
         scheduleDelay(() => void playEngineFinale(), OPPONENT_DELAY_MS);
       } else {
         const complete = queueEmpty;
-        if (complete && devNote && !madeMistake && !usedHintRef.current) {
-          bumpMastery(masteryKey(line, devNote));
+        if (complete && devNote && !madeMistake) {
+          // T15: mit Hinweis nur kurze Wiederholung, ohne Hinweis Intervall +1.
+          if (usedHintRef.current) recordReview(masteryKey(line, devNote), 'help');
+          else bumpMastery(masteryKey(line, devNote));
         }
         setFeedback(complete ? 'complete' : 'correct');
       }
@@ -639,10 +670,13 @@ export const OpeningTrainerView: React.FC = () => {
               <span>Abweichungs-Training ({lineMasterySummary.done}/{lineMasterySummary.total} gemeistert, {MASTERY_TARGET}× fehlerfrei je Zweig)</span>
               {line.deviations.map((dev) => {
                 const count = mastery[masteryKey(line, dev)] || 0;
+                const review = reviews.reviews[masteryKey(line, dev)];
                 return (
                   <div key={`${dev.atPly}-${dev.uci}`} className={count >= MASTERY_TARGET ? 'mastered' : ''}>
                     <span className="opening-mastery-name">{dev.eco}</span>
                     <span className="opening-mastery-dots">{'●'.repeat(count)}{'○'.repeat(MASTERY_TARGET - count)}</span>
+                    {/* T15: nächste Wiederholung sichtbar machen. */}
+                    <span style={{ color: '#a8a6a0', fontSize: 11, marginLeft: 'auto' }}>{review ? formatDueIn(review) : 'neu'}</span>
                   </div>
                 );
               })}

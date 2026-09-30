@@ -21,6 +21,14 @@ export const electronAPI = {
   chesscom: {
     fetchGames: (username: string, year: number, month: number) =>
       ipcRenderer.invoke('chesscom:fetch-games', username, year, month),
+    fetchUserProfile: (username: string) => ipcRenderer.invoke('chesscom:fetch-profile', username),
+    // T16: persistierte Pipeline
+    listJobs: () => ipcRenderer.invoke('chesscom:jobs:list'),
+    createJob: (username: string, daysWindow: number) => ipcRenderer.invoke('chesscom:jobs:create', username, daysWindow),
+    claimNextJob: () => ipcRenderer.invoke('chesscom:jobs:claim'),
+    markJob: (id: string, patch: { savedDelta?: number; failedDelta?: number; cursorSet?: number; status?: 'queued' | 'analyzing' | 'saved' | 'failed' | 'cancelled'; lastError?: string }) =>
+      ipcRenderer.invoke('chesscom:jobs:mark', id, patch),
+    cancelJob: (id: string) => ipcRenderer.invoke('chesscom:jobs:cancel', id),
   },
   settings: {
     get: () => ipcRenderer.invoke('settings:get'),

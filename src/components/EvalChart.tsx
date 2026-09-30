@@ -56,8 +56,8 @@ export const EvalChart: React.FC<EvalChartProps> = ({ moves, currentPly, onSelec
         <span>Vorteilsverlauf</span>
         {activeCoord && (
           <span style={{ color: '#ffffff' }}>
-            Zug {Math.floor((currentPly - 1) / 2) + 1}
-            {currentPly % 2 === 1 ? '. ' : '... '}
+            Zug {moves[currentPly - 1].moveNumber}
+            {moves[currentPly - 1].color === 'w' ? '. ' : '... '}
             {moves[currentPly - 1].san} ({formatEval(moves[currentPly - 1].evalAfter.scoreCp, moves[currentPly - 1].evalAfter.mate)})
           </span>
         )}

@@ -1,9 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChessComGameSummary } from '../types/electron';
 import { GameAnalysis } from '../types/chess';
 import { extractMovesFromPgn, gameFingerprint } from '../utils/pgn';
-import { analyzePgnGame } from '../utils/analyzeGame';
-import { CloudDownload, Loader2, RefreshCcw, X, CheckCircle2, XCircle, ChevronLeft, ChevronRight } from 'lucide-react';
+import { analyzePgnGame, AnalysisCancelledError } from '../utils/analyzeGame';
+import { CloudDownload, Loader2, RefreshCcw, X, CheckCircle2, XCircle, ChevronLeft, ChevronRight, Ban } from 'lucide-react';
 
 interface ChessComImportModalProps {
   playerName: string;
@@ -42,10 +42,42 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
   const [phase, setPhase] = useState<'idle' | 'analyzing' | 'done'>('idle');
   const [gameProgress, setGameProgress] = useState({ current: 0, total: 0 });
   const [moveProgress, setMoveProgress] = useState({ current: 0, total: 0 });
-  const [result, setResult] = useState<{ saved: number; failed: number } | null>(null);
+  const [result, setResult] = useState<{ saved: number; failed: number; cancelled: boolean } | null>(null);
 
   const isCurrentMonth = year === now.getFullYear() && month === now.getMonth() + 1;
   const isAnalyzing = phase === 'analyzing';
+  // T17: veraltete Antworten (Async-Nachlauf nach Monatswechsel/Neu laden) verwerfen
+  const loadSeqRef = useRef(0);
+  // T17: Abbruch laufender Analysen
+  const cancelRef = useRef(false);
+  const [cancelRequested, setCancelRequested] = useState(false);
+  // T16: persistierte Hintergrund-Pipeline — Discovery+Queue im Main-Prozess,
+  // Analyse im App-Driver (überlebt Schließen des Modals und App-Neustart).
+  const [pipelineBusy, setPipelineBusy] = useState(false);
+  const [pipelineMsg, setPipelineMsg] = useState<string | null>(null);
+  const handleBackgroundSync = async () => {
+    const api = window.electronAPI;
+    if (!api?.chesscom.createJob || pipelineBusy || !username.trim()) return;
+    setPipelineBusy(true);
+    setPipelineMsg(null);
+    try {
+      const { job, created } = await api.chesscom.createJob(username.trim(), 30);
+      setPipelineMsg(
+        created
+          ? `Hintergrund-Job erstellt: ${job.games.length} neue Partie(n) werden im Hintergrund analysiert (setzt bei App-Neustart fort).`
+          : 'Ein Hintergrund-Job für diesen Spieler läuft bereits.',
+      );
+      window.dispatchEvent(new Event('pca-pipeline-kick'));
+    } catch (err) {
+      setPipelineMsg(`Fehler: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setPipelineBusy(false);
+    }
+  };
+  const requestCancel = () => {
+    cancelRef.current = true;
+    setCancelRequested(true);
+  };
 
   const loadMonth = useCallback(async (name: string, y: number, m: number) => {
     const api = window.electronAPI;
@@ -53,6 +85,7 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
       setErrorMsg('Chess.com-Import ist nur in der Desktop-App verfügbar.');
       return;
     }
+    const seq = ++loadSeqRef.current;
     setErrorMsg(null);
     setIsLoading(true);
     setEntries([]);
@@ -80,14 +113,26 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
         seenInBatch.add(fp);
         mapped.push({ ...game, fp, isNew, selected: isNew, analyzable, moveCount: uciMoves.length });
       }
+      if (seq !== loadSeqRef.current) return; // veraltete Antwort — Monat wurde gewechselt
       setEntries(mapped);
       if (mapped.length === 0) {
-        setErrorMsg(`Keine Partien von "${name}" im ${MONTH_NAMES[m - 1]} ${y} gefunden.`);
+        // T17: 404/leeres Archiv vom "unbekannter Nutzer" unterscheiden
+        const profile = await api.chesscom.fetchUserProfile(name);
+        if (seq !== loadSeqRef.current) return;
+        setErrorMsg(
+          profile.exists
+            ? `Keine Partien von "${name}" im ${MONTH_NAMES[m - 1]} ${y} gefunden.`
+            : `Chess.com-Benutzer "${name}" wurde nicht gefunden.`
+        );
       }
     } catch (err: unknown) {
-      setErrorMsg((err as Error).message || 'Chess.com-Partien konnten nicht geladen werden.');
+      if (seq === loadSeqRef.current) {
+        setErrorMsg((err as Error).message || 'Chess.com-Partien konnten nicht geladen werden.');
+      }
     } finally {
-      setIsLoading(false);
+      if (seq === loadSeqRef.current) {
+        setIsLoading(false);
+      }
     }
   }, []);
 
@@ -132,12 +177,19 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
     setGameProgress({ current: 0, total: selected.length });
     setMoveProgress({ current: 0, total: 0 });
     setErrorMsg(null);
+    cancelRef.current = false;
+    setCancelRequested(false);
 
     let saved = 0;
     let failed = 0;
+    let cancelled = false;
     let last: GameAnalysis | null = null;
 
     for (let gi = 0; gi < selected.length; gi++) {
+      if (cancelRef.current) {
+        cancelled = true;
+        break;
+      }
       setGameProgress({ current: gi + 1, total: selected.length });
       try {
         // T13: gespeicherte chess.com-Zeitklasse als [TimeClass]-Header
@@ -146,18 +198,35 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
         const entryPgn = selected[gi].timeClass
           ? `[TimeClass "${selected[gi].timeClass}"]\n${selected[gi].pgn}`
           : selected[gi].pgn;
-        const analyzed = await analyzePgnGame(entryPgn, depth, (current, total) =>
-          setMoveProgress({ current, total })
+        // T17: shouldCancel an die Analyse durchreichen (Zug-für-Zug-Abbruch)
+        const analyzed = await analyzePgnGame(
+          entryPgn,
+          depth,
+          (current, total) => setMoveProgress({ current, total }),
+          () => cancelRef.current
         );
+        // T17: Abbruch nochmals vor dem finalen Speichern prüfen
+        if (cancelRef.current) {
+          cancelled = true;
+          break;
+        }
         last = await api.db.saveGame(analyzed);
         saved++;
+        // T17: gespeicherte Einträge sofort als "Archiv" markieren statt
+        // weiter als "Neu" auswählbar zu bleiben.
+        const savedFp = selected[gi].fp;
+        setEntries((prev) => prev.map((e) => (e.fp === savedFp ? { ...e, isNew: false, selected: false } : e)));
       } catch (err: unknown) {
+        if (err instanceof AnalysisCancelledError) {
+          cancelled = true;
+          break;
+        }
         console.error('Chess.com-Import: Partie fehlgeschlagen', err);
         failed++;
       }
     }
 
-    setResult({ saved, failed });
+    setResult({ saved, failed, cancelled });
     setPhase('done');
     if (saved > 0) {
       onGamesSaved(last);
@@ -238,6 +307,7 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
               <span>
                 <strong style={{ color: '#ffffff' }}>{entries.length}</strong> Partien gefunden ·{' '}
                 <strong style={{ color: '#81b64c' }}>{newCount} neu</strong> · {entries.length - newCount} bereits im Archiv
+                {entries.some((e) => !e.analyzable) && <> · {entries.filter((e) => !e.analyzable).length} nicht lesbar</>}
               </span>
               {newCount > 0 && !isAnalyzing && (
                 <span style={{ display: 'flex', gap: '8px' }}>
@@ -286,7 +356,7 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
                     {entry.result}
                   </span>
                   <span style={{ fontSize: '0.7rem', fontWeight: 800, padding: '2px 8px', borderRadius: '5px', background: entry.isNew ? 'rgba(129, 182, 76, 0.18)' : 'rgba(110, 109, 107, 0.15)', color: entry.isNew ? '#96c860' : '#7d7b74' }}>
-                    {entry.isNew ? 'Neu' : 'Archiv'}
+                    {entry.isNew ? 'Neu' : !entry.analyzable ? 'Nicht lesbar' : 'Archiv'}
                   </span>
                 </div>
               ))}
@@ -302,7 +372,18 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
                 <Loader2 size={14} className="spin" />
                 Partie {gameProgress.current} von {gameProgress.total}
               </span>
-              <span>Zug {moveProgress.current} von {moveProgress.total}</span>
+              <span style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <span>Zug {moveProgress.current} von {moveProgress.total}</span>
+                <button
+                  type="button"
+                  className="btn-cancel"
+                  onClick={requestCancel}
+                  disabled={cancelRequested}
+                  style={{ fontSize: '0.72rem', padding: '3px 10px' }}
+                >
+                  <Ban size={12} /> {cancelRequested ? 'Abbrechen...' : 'Abbrechen'}
+                </button>
+              </span>
             </div>
             <div style={{ width: '100%', height: '8px', background: '#24231e', borderRadius: '4px', overflow: 'hidden' }}>
               <div style={{ height: '100%', background: '#81b64c', width: `${((gameProgress.current - 1) / (gameProgress.total || 1)) * 100 + (moveProgress.current / (moveProgress.total || 1)) * (100 / (gameProgress.total || 1))}%`, transition: 'width 0.15s ease' }} />
@@ -314,10 +395,26 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
         {phase === 'done' && result && (
           <div style={{ background: '#2d4a1e', border: '1px solid #4a7a2e', color: '#b5d48a', padding: '10px 14px', borderRadius: '8px', marginBottom: '14px', fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
             <CheckCircle2 size={16} />
-            {result.saved} Partie{result.saved === 1 ? '' : 'n'} analysiert und gespeichert.
+            {result.cancelled
+              ? <>Abgebrochen — {result.saved} von {result.saved + result.failed} Partie(n) gespeichert.</>
+              : <>{result.saved} Partie{result.saved === 1 ? '' : 'n'} analysiert und gespeichert.</>}
             {result.failed > 0 && <span style={{ color: '#ff9c8a' }}>&nbsp;{result.failed} fehlgeschlagen.</span>}
           </div>
         )}
+
+        {/* T16: Hintergrund-Pipeline */}
+        <div style={{ display: 'flex', gap: '10px', marginTop: '10px' }}>
+          <button
+            className="btn-secondary"
+            onClick={handleBackgroundSync}
+            disabled={pipelineBusy || isAnalyzing || !username.trim()}
+            style={{ flex: 1, padding: '10px' }}
+          >
+            <CloudDownload size={16} />
+            <span>{pipelineBusy ? 'Erstelle Hintergrund-Job …' : 'Neue Partien im Hintergrund synchronisieren'}</span>
+          </button>
+        </div>
+        {pipelineMsg && <div style={{ color: '#a8a6a0', fontSize: '0.8rem', marginTop: '6px' }}>{pipelineMsg}</div>}
 
         {/* Actions */}
         <div style={{ display: 'flex', gap: '10px' }}>

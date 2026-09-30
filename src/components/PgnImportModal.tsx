@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import { analyzePgnGame, AnalysisCancelledError } from '../utils/analyzeGame';
 import { extractMovesFromPgn, gameFingerprint } from '../utils/pgn';
 import { GameAnalysis } from '../types/chess';
+import { ChessComGameSummary } from '../types/electron';
 import { X, Play, FileText, Loader2, CloudDownload, Ban } from 'lucide-react';
 
 interface PgnImportModalProps {
@@ -88,30 +89,57 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
     setIsFetching(true);
 
     try {
-      // Letzte 30 Tage: aktueller Monat + Vormonat laden (Archivgrenze überlappen immer)
+      // T17: Profil-Existenz prüfen — ein 404 des Monatsarchivs (unbekannter
+      // Nutzer ODER leeres Archiv) darf nicht als "alles bereits geladen"
+      // durchgehen.
+      const profile = await api.chesscom.fetchUserProfile(defaultPlayerName);
+      if (!profile.exists) {
+        setIsFetching(false);
+        setErrorMsg(`Chess.com-Benutzer "${defaultPlayerName}" wurde nicht gefunden.`);
+        return;
+      }
+      if (cancelRef.current) return;
+
+      // T17: ALLE vom 30-Tage-Fenster geschnittenen Monate serial laden —
+      // am 1. März eines Nichtschaltjahres reichen 30 Tage bis Januar zurück.
+      // Serial statt Promise.all: ein Fehler verwirft nicht beide Monate,
+      // und chess.com drosselt parallele Requests (429 → Backoff im Main).
       const now = new Date();
-      const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-      const [currentGames, prevGames] = await Promise.all([
-        api.chesscom.fetchGames(defaultPlayerName, now.getFullYear(), now.getMonth() + 1),
-        api.chesscom.fetchGames(defaultPlayerName, prev.getFullYear(), prev.getMonth() + 1),
-      ]);
+      const windowStart = new Date(now.getTime() - THIRTY_DAYS_MS);
+      const months: { y: number; m: number }[] = [];
+      for (
+        let iter = new Date(windowStart.getFullYear(), windowStart.getMonth(), 1);
+        iter <= new Date(now.getFullYear(), now.getMonth(), 1);
+        iter = new Date(iter.getFullYear(), iter.getMonth() + 1, 1)
+      ) {
+        months.push({ y: iter.getFullYear(), m: iter.getMonth() + 1 });
+      }
+
+      const monthGames: ChessComGameSummary[] = [];
+      for (const { y, m } of months) {
+        if (cancelRef.current) break;
+        monthGames.push(...(await api.chesscom.fetchGames(defaultPlayerName, y, m)));
+      }
 
       setIsFetching(false);
       if (cancelRef.current) return;
 
       // Nur Partien der letzten 30 Tage
       const cutoff = Date.now() - THIRTY_DAYS_MS;
-      const recent = [...currentGames, ...prevGames].filter((g) => !g.endTime || g.endTime * 1000 >= cutoff);
+      const recent = monthGames.filter((g) => !g.endTime || g.endTime * 1000 >= cutoff);
 
-      // Duplikate entfernen: bereits gespeicherte + doppelte im selben Batch
+      // Duplikate entfernen: bereits gespeicherte + doppelte im selben Batch.
+      // T17: Parsefehler werden gezählt und angezeigt statt still aussortiert.
       const existing = new Set(await api.db.getFingerprints());
       const seenInBatch = new Set<string>();
+      let unreadable = 0;
       const fresh = recent
         .filter((g) => {
           let fp = '';
           try {
             fp = gameFingerprint(g.white, g.black, extractMovesFromPgn(g.pgn).map((mv) => mv.uci), g.pgn);
           } catch {
+            unreadable++;
             fp = '';
           }
           if (!fp || existing.has(fp) || seenInBatch.has(fp)) return false;
@@ -121,7 +149,11 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
         .sort((a, b) => (a.endTime || 0) - (b.endTime || 0)); // älteste zuerst
 
       if (fresh.length === 0) {
-        setStatusMsg('Keine neuen Partien in den letzten 30 Tagen — alles bereits geladen.');
+        setStatusMsg(
+          unreadable > 0
+            ? `Keine neuen Partien — ${unreadable} Partie(n) konnten nicht gelesen werden.`
+            : 'Keine neuen Partien in den letzten 30 Tagen — alles bereits geladen.'
+        );
         return;
       }
       if (cancelRef.current) return;
@@ -145,6 +177,12 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
             (current, total) => setProgress({ current, total }),
             () => cancelRef.current,
           );
+          // T17: Abbruch nochmals vor dem finalen Speichern prüfen —
+          // ein zuletzt analysiertes Spiel nicht gegen den Willen speichern.
+          if (cancelRef.current) {
+            cancelled = true;
+            break;
+          }
           await onAnalysisComplete(analyzed, false);
           saved++;
         } catch (err: unknown) {
@@ -160,10 +198,11 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
       setIsAnalyzing(false);
       setBatch(null);
 
+      const unreadNote = unreadable > 0 ? `, ${unreadable} nicht lesbar` : '';
       if (cancelled) {
-        setStatusMsg(`Abgebrochen — ${saved} von ${fresh.length} Partien gespeichert.`);
+        setStatusMsg(`Abgebrochen — ${saved} von ${fresh.length} Partien gespeichert${unreadNote}.`);
       } else if (failed > 0) {
-        setStatusMsg(`${saved} Partien gespeichert, ${failed} übersprungen (Fehler).`);
+        setStatusMsg(`${saved} Partien gespeichert, ${failed} übersprungen (Fehler)${unreadNote}.`);
       } else {
         onClose();
       }

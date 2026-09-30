@@ -1,18 +1,36 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Chess, Square } from 'chess.js';
-import { AlertCircle, CheckCircle2, Eye, Lightbulb, Play, RotateCcw, Shuffle, Target, Undo2 } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Eye, Lightbulb, Play, RotateCcw, Shuffle, Target, Undo2, X } from 'lucide-react';
 import { Chessboard } from './Chessboard';
-import { GameAnalysis, MoveAnalysis } from '../types/chess';
+import { GameAnalysis, MissedIdea, MoveAnalysis } from '../types/chess';
 import { formatEval } from '../utils/analysis';
 import { sounds } from '../utils/sound';
 import { useLinePlayback } from '../hooks/useLinePlayback';
+import { classifyMissedIdea, MISSED_IDEA_LABELS } from '../utils/moveInsights';
 
 import { explainWrongMove, MoveExplanation } from '../utils/moveExplanation';
 import { judgeTrainingAttempt, TrainingJudgement } from '../utils/trainingJudge';
+import {
+  ReviewOutcome,
+  ReviewStore,
+  applyReview,
+  formatDueIn,
+  isDue,
+  isMastered,
+  loadReviews,
+  migrateLegacySolved,
+  readLegacySolvedKeys,
+  saveReviews,
+} from '../utils/reviews';
 
 interface TrainingDeckViewProps {
   games: GameAnalysis[];
   targetPlayer: string;
+  /** T18: Diagnostik → Training — Motivfilter (classifyMissedIdea-Idee). */
+  motifFilter?: MissedIdea | null;
+  /** T18: Diagnostik → Training — Eröffnungsfilter (openingName || eco). */
+  openingFilter?: string | null;
+  onClearFilter?: () => void;
 }
 
 interface TrainingCard {
@@ -23,6 +41,8 @@ interface TrainingCard {
 
 const SOLVED_STORAGE_KEY = 'personal-chess-analyzer-solved-training-cards';
 const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+// T15: Sitzungsgröße begrenzen — fällige + neue Karten, nicht das ganze Deck auf einmal.
+const MAX_SESSION_CARDS = 25;
 
 function shuffle<T>(items: T[]): T[] {
   return [...items].sort(() => Math.random() - 0.5);
@@ -41,7 +61,7 @@ function getPlayedSan(move: MoveAnalysis): string {
   }
 }
 
-export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targetPlayer }) => {
+export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targetPlayer, motifFilter, openingFilter, onClearFilter }) => {
   const cards = useMemo(() => {
     const target = targetPlayer.trim().toLowerCase();
     return games.flatMap((game): TrainingCard[] => {
@@ -59,18 +79,26 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
         .filter((move) => move.quality === 'blunder' || move.quality === 'mistake' || move.quality === 'miss')
         // Karten ohne gültige Engine-Empfehlung sind nicht lösbar — rausfiltern.
         .filter((move) => (move.evalBefore.bestMoveUci || '').length >= 4)
+        // T18: Diagnostik-Filter — gefiltertes Training enthält nur eigene
+        // passende Karten (Motiv via classifyMissedIdea, Eröffnung exakt).
+        .filter((move) => {
+          if (openingFilter && (game.openingName || game.eco) !== openingFilter) return false;
+          if (motifFilter) {
+            const idea = classifyMissedIdea(move.fenBefore, move.evalBefore?.bestMoveUci || '', move.captured, move.evalBefore?.pv);
+            if (!idea || idea.idea !== motifFilter) return false;
+          }
+          return true;
+        })
         .map((move) => ({ key: `${game.id}:${move.ply}`, game, move }));
     });
-  }, [games, targetPlayer]);
+  }, [games, targetPlayer, motifFilter, openingFilter]);
 
-  const [solvedKeys, setSolvedKeys] = useState<Set<string>>(() => {
-    try {
-      const stored = JSON.parse(localStorage.getItem(SOLVED_STORAGE_KEY) || '[]');
-      return new Set(Array.isArray(stored) ? stored : []);
-    } catch {
-      return new Set();
-    }
-  });
+  // T15: gemeinsame Review-Persistenz (pro Profil) statt "dauerhaft gelöst" —
+  // deterministisches SRS: fällige/neue Karten bilden die Sitzung, richtige
+  // Antworten verlängern das Intervall, Hilfe führt zur kurzen Wiederholung.
+  const [store, setStore] = useState<ReviewStore>(() => loadReviews(targetPlayer));
+  const [voluntary, setVoluntary] = useState(false);
+  const helpedRef = useRef(false);
   const [queue, setQueue] = useState<string[]>([]);
   const [currentKey, setCurrentKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<'correct' | 'wrong' | null>(null);
@@ -102,7 +130,39 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
   const solvedHoldRef = useRef(false);
   const advanceTimerRef = useRef<number | undefined>(undefined);
 
-  const availableCards = useMemo(() => cards.filter((card) => !solvedKeys.has(card.key)), [cards, solvedKeys]);
+  // T15: Sitzung = fällige (älteste zuerst) + neue Karten, begrenzt; freiwillige
+  // Übung ignoriert die Fälligkeit (alle Karten, gemischt).
+  const availableCards = useMemo(() => {
+    const now = Date.now();
+    if (voluntary) return shuffle(cards).slice(0, MAX_SESSION_CARDS);
+    const due: TrainingCard[] = [];
+    const fresh: TrainingCard[] = [];
+    for (const card of cards) {
+      const entry = store.reviews[card.key];
+      if (!entry) fresh.push(card);
+      else if (isDue(entry, now)) due.push(card);
+    }
+    due.sort((a, b) => (store.reviews[a.key]?.dueAt || 0) - (store.reviews[b.key]?.dueAt || 0));
+    return [...due, ...shuffle(fresh)].slice(0, MAX_SESSION_CARDS);
+  }, [cards, store, voluntary]);
+
+  // T15: Progresszahlen beziehen sich IMMER auf die Karten des aktuellen Decks
+  // (nicht auf die globale Set-Größe — früher konnte "20/4" angezeigt werden).
+  const deckStats = useMemo(() => {
+    const now = Date.now();
+    let mastered = 0;
+    let due = 0;
+    let fresh = 0;
+    let nextDueAt = Infinity;
+    for (const card of cards) {
+      const entry = store.reviews[card.key];
+      if (!entry) fresh++;
+      else if (entry.dueAt <= now) due++;
+      else nextDueAt = Math.min(nextDueAt, entry.dueAt);
+      if (isMastered(entry)) mastered++;
+    }
+    return { mastered, due, fresh, nextDueAt };
+  }, [cards, store]);
   const currentCard = cards.find((card) => card.key === currentKey) || null;
 
   // Wiedergabe des Fehlversuchs + Widerlegung auf dem Brett
@@ -144,6 +204,7 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
     setExplanationLoading(false);
     setLastWrongUci(null);
     setChecking(false);
+    helpedRef.current = false; // T15: neue Karte → Hilfsflag zurücksetzen
     setBoardFen(previousMove?.fenBefore || currentCard.move.fenBefore);
 
     if (previousMove) {
@@ -171,11 +232,11 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
       const missing = availableKeys.filter((key) => key !== currentKey && !validQueue.includes(key));
       return [...validQueue, ...shuffle(missing)];
     });
-    if (!currentKey || solvedKeys.has(currentKey) || !availableKeys.includes(currentKey)) {
+    if (!currentKey || !availableKeys.includes(currentKey)) {
       // Haltephase nach richtiger Loesung: Karte bleibt 1s gruen stehen
       if (!solvedHoldRef.current) setCurrentKey(null);
     }
-  }, [availableCards, currentKey, solvedKeys]);
+  }, [availableCards, currentKey]);
 
   useEffect(() => {
     if (!currentKey && queue.length > 0) {
@@ -196,9 +257,34 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
     };
   }, []);
 
-  const persistSolved = (nextSolved: Set<string>) => {
-    setSolvedKeys(nextSolved);
-    localStorage.setItem(SOLVED_STORAGE_KEY, JSON.stringify([...nextSolved]));
+  // T15: Profilwechsel/Mount — Reviews des Profils laden; einmalig bestehende
+  // "gelöste" Karten als Legacy-Reviews übernehmen (7-Tage-Intervall, OHNE
+  // Wiederholungshistorie zu erfinden). Migration ist idempotent.
+  useEffect(() => {
+    const next = loadReviews(targetPlayer);
+    const legacy = readLegacySolvedKeys(SOLVED_STORAGE_KEY);
+    if (legacy.length > 0) {
+      migrateLegacySolved(next, legacy);
+      saveReviews(targetPlayer, next);
+      try {
+        localStorage.removeItem(SOLVED_STORAGE_KEY);
+      } catch {
+        // Nicht kritisch — migrateLegacySolved überspringt existierende Keys.
+      }
+    }
+    setStore(next);
+  }, [targetPlayer]);
+
+  // T15: Review persistieren (Profil-Namespace) — korrekt ohne Hilfe verlängert
+  // das Intervall, mit Hinweis/Lösung nur kurze Wiederholung, falsch setzt zurück.
+  // Engine-/Technikfehler (Judge-Catch) rufen das bewusst NICHT auf.
+  const recordReview = (key: string, outcome: ReviewOutcome) => {
+    setStore((prev) => {
+      const next: ReviewStore = { version: 1, reviews: { ...prev.reviews } };
+      applyReview(next, key, outcome);
+      saveReviews(targetPlayer, next);
+      return next;
+    });
   };
 
   // Weiter zur naechsten Karte. Fehlgeschlagene Karten bleiben ungelöst und
@@ -207,6 +293,7 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
   const advance = () => {
     if (!currentCard) return;
     solvedHoldRef.current = false;
+    helpedRef.current = false;
     if (advanceTimerRef.current !== undefined) {
       window.clearTimeout(advanceTimerRef.current);
       advanceTimerRef.current = undefined;
@@ -236,9 +323,10 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
       // einen Pfeil zu zeigen. WICHTIG: vollständige UCI inkl. gewählter
       // Umwandlungsfigur (T07/T08).
       if (judgement.fenAfter) setBoardFen(judgement.fenAfter);
-      const nextSolved = new Set(solvedKeys);
-      nextSolved.add(currentCard.key);
-      persistSolved(nextSolved);
+      // T15: unabhängige richtige Antwort verlängert das Intervall; mit
+      // Hinweis/Lösung gilt sie als unterstützt (nur kurze Wiederholung).
+      recordReview(currentCard.key, helpedRef.current ? 'help' : 'correct');
+      helpedRef.current = false;
       setFeedback('correct');
       setAcceptedReason(judgement.verdict.kind === 'accepted' ? judgement.verdict.reason : null);
       sounds.playSuccess();
@@ -250,6 +338,9 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
         advance();
       }, 1000);
     } else {
+      // T15: unabhängiger Fehlversuch = Lapse — zurück auf kurze Wiederholung.
+      recordReview(currentCard.key, 'wrong');
+      helpedRef.current = false;
       setFeedback('wrong');
       setRevealed(true); // Automatically show solution on wrong move
       sounds.playBlunder();
@@ -306,13 +397,35 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
       });
   };
 
-  const resetSolved = () => {
-    persistSolved(new Set());
-    setQueue(shuffle(cards.map((card) => card.key)));
+  // T15: Fortschritt nur für die Karten DES aktuellen Decks entfernen —
+  // andere Partien/Profile bleiben unberührt.
+  const resetDeckProgress = () => {
+    setStore((prev) => {
+      const next: ReviewStore = { version: 1, reviews: { ...prev.reviews } };
+      for (const card of cards) delete next.reviews[card.key];
+      saveReviews(targetPlayer, next);
+      return next;
+    });
+    setVoluntary(false);
     setCurrentKey(null);
   };
 
   if (cards.length === 0) {
+    // T18: gefiltertes Deck leer → klar benennen statt "keine Karten"
+    if (motifFilter || openingFilter) {
+      const filterText = [motifFilter ? MISSED_IDEA_LABELS[motifFilter] : null, openingFilter].filter(Boolean).join(' · ');
+      return (
+        <div className="training-deck-empty">
+          <Target size={56} color="#81b64c" />
+          <h2>Keine Karten für diesen Filter</h2>
+          <p>Für {filterText || 'den gewählten Filter'} existiert keine eigene Trainingskarte.</p>
+          <button className="btn-secondary" onClick={onClearFilter} style={{ marginTop: '10px' }}>
+            <X size={14} />
+            <span>Filter entfernen</span>
+          </button>
+        </div>
+      );
+    }
     return (
       <div className="training-deck-empty">
         <Target size={56} color="#81b64c" />
@@ -323,15 +436,29 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
   }
 
   if (!currentCard) {
+    // T15: Fälligkeitslogik — "nichts fällig" ≠ fertig; nächste Wiederholung
+    // benennen und freiwillige Übung anbieten.
+    const nextDueText = Number.isFinite(deckStats.nextDueAt)
+      ? new Date(deckStats.nextDueAt).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' })
+      : null;
     return (
       <div className="training-deck-empty">
         <CheckCircle2 size={56} color="#81b64c" />
-        <h2>Alle Karten gelöst</h2>
-        <p>{cards.length} schwere Situationen wurden bearbeitet. Gelöste Karten erscheinen nicht erneut.</p>
-        <button className="btn-secondary" onClick={resetSolved}>
-          <RotateCcw size={16} />
-          Gelöste Karten zurücksetzen
-        </button>
+        <h2>Nichts fällig</h2>
+        <p>
+          {cards.length} schwere Situationen im Deck — {deckStats.mastered} gemeistert.
+          {nextDueText ? ` Nächste Wiederholung: ${nextDueText}.` : ' Alle Karten im 30-Tage-Rhythmus.'}
+        </p>
+        <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap' }}>
+          <button className="btn-secondary" onClick={() => setVoluntary(true)}>
+            <Play size={16} />
+            Trotzdem üben
+          </button>
+          <button className="btn-secondary" onClick={resetDeckProgress}>
+            <RotateCcw size={16} />
+            Karten zurücksetzen
+          </button>
+        </div>
       </div>
     );
   }
@@ -340,7 +467,7 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
   const bestMoveFrom = move.evalBefore.bestMoveUci.substring(0, 2);
   const bestArrow = revealed || feedback === 'correct' ? { from: bestMoveFrom, to: move.evalBefore.bestMoveUci.substring(2, 4) } : null;
   const playedArrow = revealed ? { from: move.from, to: move.to } : null;
-  const moveNumber = Math.floor((move.ply - 1) / 2) + 1;
+  const moveNumber = move.moveNumber;
 
   // Während der Wiedergabe zeigt das Brett die Widerlegungslinie statt der Ausgangsstellung
   const showPlayback = feedback === 'wrong' && playback.active;
@@ -353,12 +480,30 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
 
   return (
     <div className="training-deck-view">
+      {/* T18: aktiver Diagnostik-Filter sichtbar + ablegbar */}
+      {(motifFilter || openingFilter) && (
+        <div style={{ background: '#24231e', border: '1px solid #81b64c', borderRadius: '8px', padding: '10px 14px', marginBottom: '12px', display: 'flex', alignItems: 'center', gap: '10px', fontSize: '0.84rem', color: '#e0dfdb' }}>
+          <Target size={14} color="#81b64c" />
+          <span>
+            Trainingsfilter:{' '}
+            {motifFilter ? MISSED_IDEA_LABELS[motifFilter] : ''}
+            {motifFilter && openingFilter ? ' · ' : ''}
+            {openingFilter || ''}
+          </span>
+          <button className="btn-secondary" onClick={onClearFilter} style={{ padding: '4px 10px', marginLeft: 'auto', fontSize: '0.78rem' }}>
+            <X size={12} />
+            <span>Filter entfernen</span>
+          </button>
+        </div>
+      )}
       <div className="training-deck-header">
         <div>
           <h2><Shuffle size={21} /> Fehlerkarten</h2>
           <p>Partieübergreifendes Training deiner eigenen schwierigen Züge</p>
         </div>
-        <div className="training-deck-count">{solvedKeys.size} / {cards.length} gelöst</div>
+        <div className="training-deck-count">
+          {deckStats.mastered}/{cards.length} gemeistert · {deckStats.due + deckStats.fresh} fällig
+        </div>
       </div>
 
       <div className="training-deck-layout">
@@ -391,7 +536,7 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
           </div>
 
           {feedback === 'correct' && (
-            <div className="training-feedback success"><CheckCircle2 size={20} /> {acceptedReason || 'Richtig.'} Diese Karte wurde als gelöst markiert.</div>
+            <div className="training-feedback success"><CheckCircle2 size={20} /> {acceptedReason || 'Richtig.'} Nächste Wiederholung: {formatDueIn(store.reviews[currentCard.key])}.</div>
           )}
           {feedback === 'wrong' && <div className="training-feedback failure"><AlertCircle size={20} /> Noch nicht. Die Karte bleibt im Stapel und kommt später wieder.</div>}
 
@@ -439,10 +584,17 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
           )}
 
           <div className="training-deck-actions">
-            <button className="btn-secondary" onClick={() => setHintVisible(true)} disabled={hintVisible || feedback !== null}>
+            <button className="btn-secondary" onClick={() => setHintVisible(true)} disabled={hintVisible || feedback !== null}
+              onMouseDown={() => {
+                helpedRef.current = true; // T15: Hinweis = unterstützte Antwort
+              }}
+            >
               <Lightbulb size={16} /> Beste Figur markieren
             </button>
-            <button className="btn-secondary" onClick={() => setRevealed((visible) => !visible)} disabled={feedback !== null}>
+            <button className="btn-secondary" onClick={() => {
+              setRevealed((visible) => !visible);
+              helpedRef.current = true; // T15: Lösung zeigen = unterstützte Antwort
+            }} disabled={feedback !== null}>
               <Eye size={16} /> {revealed ? 'Lösung ausblenden' : 'Lösung zeigen'}
             </button>
             {feedback === 'wrong' && <button className="btn-primary" onClick={advance}>Nächste Karte</button>}

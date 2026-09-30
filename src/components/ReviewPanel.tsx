@@ -153,7 +153,7 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
                   {badgeFor(currentMove.quality).symbol} {badgeFor(currentMove.quality).label}
                 </span>
                 <span style={{ fontWeight: 700, fontSize: '0.95rem' }}>
-                  {Math.floor((currentMove.ply - 1) / 2) + 1}.{currentMove.color === 'w' ? '' : '..'}{' '}
+                  {currentMove.moveNumber}.{currentMove.color === 'w' ? '' : '..'}{' '}
                   {currentMove.san}
                 </span>
               </div>

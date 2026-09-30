@@ -163,6 +163,9 @@ export interface PlayerStats {
     date?: string;
     openingName?: string;
     color: 'w' | 'b';
+    /** T18: Diagnose → Beleg: Partie + Position vor dem Fehler. */
+    gameId?: string;
+    ply?: number;
   } | null;
   coachingInsights: string[];
   /** „Was hätte der Bestzug gebracht?" - Klassifikation aller Fehlerzüge */
@@ -179,6 +182,9 @@ export interface PlayerStats {
       winChanceDrop: number;
       date?: string;
       openingName?: string;
+      /** T18: Diagnose → Beleg: Partie + Position vor dem Fehler. */
+      gameId?: string;
+      ply?: number;
     }[];
   };
   /** Mattmuster aus verloren gegangenen Partien */

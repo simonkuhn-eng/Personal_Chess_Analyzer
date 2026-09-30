@@ -3,7 +3,8 @@ import path from 'path';
 import fs from 'fs';
 import { StockfishEngine } from './stockfish';
 import { ChessDatabase } from './db';
-import { fetchMonthlyGames } from './chesscom';
+import { fetchMonthlyGames, fetchUserProfile } from './chesscom';
+import { cancelJob, claimNextJob, createJob, markJob, readPipeline, resumeStaleJobs } from './chesscomPipeline';
 import { writeJsonFileAtomic } from './jsonStore';
 import { AppSettings, GameAnalysis } from '../src/types/chess';
 
@@ -97,6 +98,9 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  // T16: hängengebliebene Pipeline-Analysen beim Start fortsetzen (analyzing → queued)
+  resumeStaleJobs();
+
   // Apply saved stockfish path if configured
   const settings = loadSettings();
   if (settings.stockfishPath) {
@@ -206,6 +210,20 @@ ipcMain.handle('db:get-fingerprints', async () => {
 ipcMain.handle('chesscom:fetch-games', async (_, username: string, year: number, month: number) => {
   return fetchMonthlyGames(username, year, month);
 });
+
+// T17: Profil-Existenz-Check — 404 des Monatsarchivs ≠ "Nutzer existiert nicht"
+ipcMain.handle('chesscom:fetch-profile', async (_, username: string) => {
+  return fetchUserProfile(username);
+});
+
+// T16: persistierte Pipeline-Jobs — Discovery im Main-Prozess, Analyse im
+// Renderer-Driver (analyzePgnGame nutzt die Renderer-Engine-IPC). Claim ist
+// im Main atomar → keine Doppelanalyse paralleler Trigger.
+ipcMain.handle('chesscom:jobs:list', () => readPipeline());
+ipcMain.handle('chesscom:jobs:create', (_, username: string, daysWindow: number) => createJob(username, daysWindow));
+ipcMain.handle('chesscom:jobs:claim', () => claimNextJob());
+ipcMain.handle('chesscom:jobs:mark', (_, id: string, patch: Parameters<typeof markJob>[1]) => markJob(id, patch));
+ipcMain.handle('chesscom:jobs:cancel', (_, id: string) => cancelJob(id));
 
 // IPC Settings Handlers
 ipcMain.handle('settings:get', async () => {
