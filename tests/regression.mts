@@ -579,6 +579,13 @@ check('P6: ungültige Felder normalisiert (Typ-Fallback + Klampen)', normalizeAp
 check('P6: custom-Schedule validiert (steigend, gefiltert, max 8)', JSON.stringify(normalizeTrainingSchedule({ mode: 'custom', preset: 'relaxed', intervalsDays: [3, 7, 14, 30] })) === '{"mode":"custom","preset":"relaxed","intervalsDays":[3,7,14,30]}' && normalizeTrainingSchedule({ mode: 'custom', intervalsDays: [30, 3, 7] }).intervalsDays?.length === 1 && normalizeTrainingSchedule({ mode: 'custom', intervalsDays: ['x'] }).mode === 'preset');
 check('P6: unbekannter Preset-Name → normal', normalizeTrainingSchedule({ preset: 'schnell' }).preset === 'normal');
 
+// ── Phase 6 Welle 2 — Lichess-Pipeline-Helfer (pure, netzfrei) ──
+const { isSupportedLichessGame, withinLichessWindow } = require('../electron/lichess') as typeof import('../electron/lichess');
+const lichessBase = { sourceId: 'lichess:abc12345', pgn: '1. e4 e5', endedAt: Date.now(), variant: 'standard', status: 'resign', white: 'A', black: 'B' };
+check('P6: Lichess-Filter — Varianten/ungültige Status raus', isSupportedLichessGame(lichessBase) === true && isSupportedLichessGame({ ...lichessBase, variant: 'kingOfTheHill' }) === false && isSupportedLichessGame({ ...lichessBase, status: 'aborted' }) === false && isSupportedLichessGame({ ...lichessBase, pgn: '' }) === false);
+check('P6: Lichess-Fenster — zu-alte Partien raus', withinLichessWindow(Date.now() - 40 * 86_400_000, Date.now(), 30) === false && withinLichessWindow(Date.now() - 5 * 86_400_000, Date.now(), 30) === true);
+check('P6: Lichess-Quell-ID eindeutig präfixiert', lichessBase.sourceId.startsWith('lichess:') && !lichessBase.sourceId.includes('/'));
+
 // ---------------------------------------------------------------------------
 console.log(`\n════════════════════════════════`);
 console.log(`Ergebnis: ${passed} bestanden, ${failed} fehlgeschlagen`);

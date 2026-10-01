@@ -33,6 +33,49 @@ const inputStyle: React.CSSProperties = {
 };
 const hintStyle: React.CSSProperties = { fontSize: '0.78rem', color: '#a8a6a0', marginTop: '4px', display: 'block', lineHeight: 1.4 };
 
+interface SyncInfo {
+  username: string;
+  at: number;
+  savedCount: number;
+  failedCount: number;
+  newCount: number;
+}
+
+const accountCardStyle: React.CSSProperties = { background: '#24231e', border: '1px solid #2e2b24', borderRadius: '10px', padding: '14px' };
+
+/** Phase 6: getrenntes Konto je Plattform (Brief-Punkt 3) — Eingabe + Sync-Status. */
+const AccountSyncBlock: React.FC<{
+  platformLabel: string;
+  username: string;
+  onUsernameChange: (value: string) => void;
+  placeholder: string;
+  lastSync: SyncInfo | null;
+  busy: boolean;
+  message: string | null;
+  onSync: () => void;
+}> = ({ platformLabel, username, onUsernameChange, placeholder, lastSync, busy, message, onSync }) => (
+  <div style={accountCardStyle}>
+    <label style={fieldLabelStyle}>{platformLabel}-Benutzername</label>
+    <input
+      type="text"
+      value={username}
+      onChange={(e) => onUsernameChange(e.target.value)}
+      placeholder={placeholder}
+      style={inputStyle}
+    />
+    <div style={{ fontSize: '0.78rem', color: '#a8a6a0', marginTop: '8px', marginBottom: '10px', lineHeight: '1.4' }}>
+      {lastSync
+        ? `Letzter erfolgreicher Sync: ${new Date(lastSync.at).toLocaleString('de-DE')} — ${lastSync.newCount} neu gespeichert, ${lastSync.failedCount} fehlgeschlagen (${lastSync.username}).`
+        : 'Noch kein Sync durchgeführt. Neue Partien werden als Hintergrund-Job analysiert.'}
+    </div>
+    <button className="btn-secondary" onClick={onSync} disabled={busy || !username.trim()} style={{ width: '100%' }}>
+      <CloudDownload size={16} />
+      <span>{busy ? 'Startet …' : lastSync ? 'Erneut synchronisieren' : 'Jetzt synchronisieren'}</span>
+    </button>
+    {message && <div style={hintStyle}>{message}</div>}
+  </div>
+);
+
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   engineStatus,
@@ -43,6 +86,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   // Phase 6: Änderungen zunächst lokal im Formular halten, dann gesammelt persistieren.
   const [playerName, setPlayerName] = useState(settings.playerName);
+  // Phase 6: getrennte Plattform-Konten (Brief-Punkt 3) — keine Auto-Migration
+  // aus dem Spielerprofil, weil die Quelle nicht eindeutig ermittelbar ist.
+  const [chessComUsername, setChessComUsername] = useState(settings.chessComUsername);
+  const [lichessUsername, setLichessUsername] = useState(settings.lichessUsername);
   const [depth, setDepth] = useState(settings.engineDepth);
   const [threads, setThreads] = useState(settings.engineThreads);
   const [hashMb, setHashMb] = useState(settings.engineHashMb);
@@ -54,15 +101,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [dataPath, setDataPath] = useState<string | null>(null);
 
-  // T16: chess.com-Pipeline — letzter erfolgreicher Sync + Retry-Aktion
-  const [lastSync, setLastSync] = useState<{ username: string; at: number; savedCount: number; failedCount: number; newCount: number } | null>(null);
-  const [syncBusy, setSyncBusy] = useState(false);
-  const [syncMsg, setSyncMsg] = useState<string | null>(null);
+  // T16: Pipeline-Status je Plattform — letzter erfolgreicher Sync
+  const [lastSyncBy, setLastSyncBy] = useState<{ chesscom: SyncInfo | null; lichess: SyncInfo | null }>({ chesscom: null, lichess: null });
+  const [syncBusyBy, setSyncBusyBy] = useState<'chesscom' | 'lichess' | null>(null);
+  const [syncMsgBy, setSyncMsgBy] = useState<{ chesscom: string | null; lichess: string | null }>({ chesscom: null, lichess: null });
   useEffect(() => {
     const api = window.electronAPI;
-    if (!api?.chesscom.listJobs) return;
-    api.chesscom.listJobs().then((data) => setLastSync(data.lastSync || null)).catch(() => undefined);
-    api.data?.getPath().then(setDataPath).catch(() => undefined);
+    api?.chesscom?.listJobs().then((data) => setLastSyncBy((prev) => ({ ...prev, chesscom: data.lastSync || null }))).catch(() => undefined);
+    api?.lichess?.listJobs().then((data) => setLastSyncBy((prev) => ({ ...prev, lichess: data.lastSync || null }))).catch(() => undefined);
+    api?.data?.getPath().then(setDataPath).catch(() => undefined);
   }, []);
   // T21: Escape schließt den Dialog (konsistent mit dem X-Button)
   useEffect(() => {
@@ -72,19 +119,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
-  const handleRetrySync = async () => {
+  const handleSync = async (platform: 'chesscom' | 'lichess') => {
     const api = window.electronAPI;
-    if (!api?.chesscom.createJob || syncBusy) return;
-    setSyncBusy(true);
-    setSyncMsg(null);
+    if (!api || syncBusyBy) return;
+    const username = (platform === 'chesscom' ? chessComUsername : lichessUsername).trim();
+    if (!username) return;
+    setSyncBusyBy(platform);
+    setSyncMsgBy((s) => ({ ...s, [platform]: null }));
     try {
-      await api.chesscom.createJob(settings.playerName.trim(), 30);
+      if (platform === 'chesscom') {
+        // T17: Profil-Check zuerst — 404 des Archivs ≠ „Nutzer existiert nicht“
+        const profile = await api.chesscom.fetchUserProfile(username);
+        if (!profile.exists) throw new Error(`chess.com-Account "${username}" wurde nicht gefunden.`);
+        await api.chesscom.createJob(username, 30);
+      } else {
+        // Lichess: Discovery meldet 404 für unbekannte Accounts selbst.
+        await api.lichess.createJob(username, 30);
+      }
       window.dispatchEvent(new Event('pca-pipeline-kick'));
-      setSyncMsg('Hintergrund-Sync gestartet — neue Partien erscheinen automatisch im Archiv.');
+      setSyncMsgBy((s) => ({ ...s, [platform]: 'Hintergrund-Sync gestartet — neue Partien erscheinen automatisch im Archiv.' }));
     } catch (err) {
-      setSyncMsg(`Fehler: ${err instanceof Error ? err.message : String(err)}`);
+      setSyncMsgBy((s) => ({ ...s, [platform]: `Fehler: ${err instanceof Error ? err.message : String(err)}` }));
     } finally {
-      setSyncBusy(false);
+      setSyncBusyBy(null);
     }
   };
 
@@ -100,6 +157,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       await onSave({
         playerName: playerName.trim() || 'PlayerA',
+        chessComUsername: chessComUsername.trim(),
+        lichessUsername: lichessUsername.trim(),
         engineDepth: depth,
         engineThreads: threads,
         engineHashMb: hashMb,
@@ -155,20 +214,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </span>
             </div>
 
-            {/* T16: chess.com-Pipeline — letzter Sync + Retry (Welle 2 ergänzt Lichess + getrennte Konten) */}
-            <div style={{ background: '#24231e', border: '1px solid #2e2b24', borderRadius: '10px', padding: '14px' }}>
-              <div style={{ fontWeight: 600, fontSize: '0.9rem', color: '#ffffff', marginBottom: '4px' }}>chess.com</div>
-              <div style={{ fontSize: '0.78rem', color: '#a8a6a0', marginBottom: '10px', lineHeight: '1.4' }}>
-                {lastSync
-                  ? `Letzter erfolgreicher Sync: ${new Date(lastSync.at).toLocaleString('de-DE')} — ${lastSync.newCount} neu gespeichert, ${lastSync.failedCount} fehlgeschlagen (${lastSync.username}).`
-                  : 'Noch kein automatischer Sync durchgeführt. Neue Partien werden als Hintergrund-Job analysiert.'}
-              </div>
-              <button className="btn-secondary" onClick={handleRetrySync} disabled={syncBusy || !settings.playerName.trim()} style={{ width: '100%' }}>
-                <CloudDownload size={16} />
-                <span>{syncBusy ? 'Startet …' : lastSync ? 'Erneut synchronisieren' : 'Jetzt synchronisieren'}</span>
-              </button>
-              {syncMsg && <div style={hintStyle}>{syncMsg}</div>}
-            </div>
+            {/* Phase 6: getrennte Plattform-Konten — keine Auto-Migration aus dem
+                Spielerprofil (Quelle nicht eindeutig ermittelbar, Brief-Punkt 3) */}
+            <AccountSyncBlock
+              platformLabel="chess.com"
+              username={chessComUsername}
+              onUsernameChange={setChessComUsername}
+              placeholder="z. B. hikaru"
+              lastSync={lastSyncBy.chesscom}
+              busy={syncBusyBy === 'chesscom'}
+              message={syncMsgBy.chesscom}
+              onSync={() => void handleSync('chesscom')}
+            />
+            <AccountSyncBlock
+              platformLabel="Lichess"
+              username={lichessUsername}
+              onUsernameChange={setLichessUsername}
+              placeholder="z. B. drnykterstein"
+              lastSync={lastSyncBy.lichess}
+              busy={syncBusyBy === 'lichess'}
+              message={syncMsgBy.lichess}
+              onSync={() => void handleSync('lichess')}
+            />
           </Section>
 
           {/* ─── Analyse ─── */}

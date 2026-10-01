@@ -5,6 +5,7 @@ import { StockfishEngine } from './stockfish';
 import { ChessDatabase } from './db';
 import { fetchMonthlyGames, fetchUserProfile } from './chesscom';
 import { cancelJob, claimNextJob, createJob, markJob, readPipeline, resumeStaleJobs } from './chesscomPipeline';
+import { cancelLichessJob, claimNextLichessJob, createLichessJob, markLichessJob, readLichessPipeline, resumeStaleLichessJobs } from './lichessPipeline';
 import { writeJsonFileAtomic } from './jsonStore';
 import { AppSettings, GameAnalysis, APP_SETTINGS_DEFAULTS, normalizeAppSettings } from '../src/types/chess';
 
@@ -119,6 +120,7 @@ app.on('web-contents-created', (_event, contents) => {
 app.whenReady().then(() => {
   // T16: hängengebliebene Pipeline-Analysen beim Start fortsetzen (analyzing → queued)
   resumeStaleJobs();
+  resumeStaleLichessJobs();
 
   // Apply saved stockfish path if configured
   const settings = loadSettings();
@@ -264,6 +266,26 @@ ipcMain.handle('chesscom:jobs:mark', (_, id: string, patch: Parameters<typeof ma
 ipcMain.handle('chesscom:jobs:cancel', (_, id: string) => {
   if (!isValidJobId(id)) throw new Error('Ungültige Job-ID.');
   return cancelJob(id);
+});
+
+// Phase 6: Lichess-Pipeline — Spiegel der chess.com-Pipeline (eigene Datei
+// lichess_jobs.json, eigene Quell-IDs lichess:<id>, geteilte Status-Maschine).
+const LICHESS_USERNAME_RE = /^[A-Za-z0-9_-]{1,25}$/;
+ipcMain.handle('lichess:jobs:list', () => readLichessPipeline());
+ipcMain.handle('lichess:jobs:create', (_, username: string, daysWindow: number) => {
+  if (typeof username !== 'string' || !LICHESS_USERNAME_RE.test(username.trim())) {
+    throw new Error('Ungültiger Lichess-Benutzername (max. 25 Zeichen, Buchstaben/Zahlen/-/_).');
+  }
+  return createLichessJob(username, daysWindow);
+});
+ipcMain.handle('lichess:jobs:claim', () => claimNextLichessJob());
+ipcMain.handle('lichess:jobs:mark', (_, id: string, patch: Parameters<typeof markLichessJob>[1]) => {
+  if (!isValidJobId(id)) throw new Error('Ungültige Job-ID.');
+  return markLichessJob(id, patch);
+});
+ipcMain.handle('lichess:jobs:cancel', (_, id: string) => {
+  if (!isValidJobId(id)) throw new Error('Ungültige Job-ID.');
+  return cancelLichessJob(id);
 });
 
 // IPC Settings Handlers

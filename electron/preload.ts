@@ -31,6 +31,15 @@ export const electronAPI = {
       ipcRenderer.invoke('chesscom:jobs:mark', id, patch),
     cancelJob: (id: string) => ipcRenderer.invoke('chesscom:jobs:cancel', id),
   },
+  lichess: {
+    // Phase 6: persistierte Lichess-Pipeline (Spiegel, eigene lichess_jobs.json)
+    listJobs: () => ipcRenderer.invoke('lichess:jobs:list'),
+    createJob: (username: string, daysWindow: number) => ipcRenderer.invoke('lichess:jobs:create', username, daysWindow),
+    claimNextJob: () => ipcRenderer.invoke('lichess:jobs:claim'),
+    markJob: (id: string, patch: { savedDelta?: number; failedDelta?: number; cursorSet?: number; status?: 'queued' | 'analyzing' | 'saved' | 'failed' | 'cancelled'; lastError?: string }) =>
+      ipcRenderer.invoke('lichess:jobs:mark', id, patch),
+    cancelJob: (id: string) => ipcRenderer.invoke('lichess:jobs:cancel', id),
+  },
   data: {
     getPath: () => ipcRenderer.invoke('app:get-data-path'),
     openFolder: () => ipcRenderer.invoke('app:open-data-folder'),

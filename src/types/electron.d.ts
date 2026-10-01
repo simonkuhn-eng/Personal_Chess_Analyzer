@@ -59,6 +59,14 @@ export interface ElectronAPI {
     markJob: (id: string, patch: { savedDelta?: number; failedDelta?: number; cursorSet?: number; status?: 'queued' | 'analyzing' | 'saved' | 'failed' | 'cancelled'; lastError?: string }) => Promise<PipelineJobInfo | null>;
     cancelJob: (id: string) => Promise<PipelineJobInfo | null>;
   };
+  lichess: {
+    // Phase 6: persistierte Lichess-Pipeline (Spiegel, eigene lichess_jobs.json)
+    listJobs: () => Promise<PipelineDataInfo>;
+    createJob: (username: string, daysWindow: number) => Promise<{ job: PipelineJobInfo; created: boolean }>;
+    claimNextJob: () => Promise<PipelineJobInfo | null>;
+    markJob: (id: string, patch: { savedDelta?: number; failedDelta?: number; cursorSet?: number; status?: 'queued' | 'analyzing' | 'saved' | 'failed' | 'cancelled'; lastError?: string }) => Promise<PipelineJobInfo | null>;
+    cancelJob: (id: string) => Promise<PipelineJobInfo | null>;
+  };
   data: {
     getPath: () => Promise<string>;
     openFolder: () => Promise<void>;

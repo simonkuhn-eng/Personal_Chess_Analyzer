@@ -33,6 +33,12 @@ import {
 
 const DEFAULT_SETTINGS: AppSettings = APP_SETTINGS_DEFAULTS;
 
+/** Phase 6: markJob-Signatur — identisch für chess.com- und Lichess-Pipeline. */
+type PipelineMark = (
+  id: string,
+  patch: { savedDelta?: number; failedDelta?: number; cursorSet?: number; status?: 'queued' | 'analyzing' | 'saved' | 'failed' | 'cancelled'; lastError?: string },
+) => Promise<unknown>;
+
 export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'review' | 'archive' | 'analytics' | 'training' | 'openings'>('review');
   const [currentGame, setCurrentGame] = useState<GameAnalysis | null>(null);
@@ -224,14 +230,17 @@ export const App: React.FC = () => {
     setIsFlipped(resolvePlayerColor(analyzedGame.white, analyzedGame.black, settings.playerName.trim()) === 'b');
   };
 
-  // T16: chess.com-Pipeline-Driver — persistierte Jobs seriell abarbeiten:
+  // T16 + Phase 6: Pipeline-Driver — persistierte Jobs (chess.com UND Lichess,
+  // je eigene jobs.json, geteilte Status-Maschine) seriell abarbeiten:
   // claim → je Partie Analyse + Save + markJob → 'saved'. Abbruch (Settings-
   // Wechsel/Unmount) requeued 'analyzing' (Guard in markJob) → Fortsetzung
   // beim nächsten Driver-Lauf bzw. App-Neustart (resumeStaleJobs). Ein
   // Analysefehler markiert 'failed', OHNE bereits gespeicherte Partien zu
   // verlieren (Cursor bleibt für den Retry in den Einstellungen).
   const [pipelineTick, setPipelineTick] = useState(0);
-  const pipelineJobRef = useRef<string | null>(null);
+  // Phase 6: aktiver Job je Driver-Lauf — die mark-Referenz wird mitgespeichert,
+  // damit der Cleanup-Requeue auf der RICHTIGEN Plattform landet (chess.com/Lichess).
+  const pipelineJobRef = useRef<{ id: string; mark: PipelineMark } | null>(null);
   const refreshDataRef = useRef(refreshData);
   useEffect(() => {
     refreshDataRef.current = refreshData;
@@ -247,45 +256,53 @@ export const App: React.FC = () => {
     let cancelled = false;
     const drive = async () => {
       const api = getElectron();
-      if (!api?.chesscom.claimNextJob || !api.chesscom.markJob) return;
-      for (;;) {
-        if (cancelled) return;
-        let job: Awaited<ReturnType<typeof api.chesscom.claimNextJob>> = null;
-        try {
-          job = await api.chesscom.claimNextJob();
-        } catch {
-          return; // IPC-Fehler — Driver stilllegen, kein Endlosloop
-        }
-        if (!job || cancelled) return;
-        pipelineJobRef.current = job.id;
-        try {
-          for (let index = job.cursor; index < job.games.length; index++) {
-            if (cancelled) return; // Cleanup requeued den Job
-            const entry = job.games[index];
-            const analysis = await analyzePgnGame(entry.pgn, settings.engineDepth, undefined, () => cancelled);
-            await api.db.saveGame(analysis);
-            await api.chesscom.markJob(job.id, { savedDelta: 1, cursorSet: index + 1 });
-          }
-          await api.chesscom.markJob(job.id, { status: 'saved' });
-          void refreshDataRef.current();
-        } catch (err) {
+      if (!api) return;
+      // Phase 6: beide Plattformen bedienen sich derselben Status-Maschine —
+      // jeder claim/mark-Aufruf arbeitet auf seiner eigenen jobs.json (kein
+      // geteilter Zustand). claimNextJob liefert null, wenn keine queued-Jobs
+      // existieren → Plattform übersprungen, Weiter zur nächsten.
+      const pipelineApis = [api.chesscom, api.lichess].filter((p) => !!p?.claimNextJob && !!p.markJob);
+      for (const pipelineApi of pipelineApis) {
+        for (;;) {
           if (cancelled) return;
-          void api.chesscom
-            .markJob(job.id, { status: 'failed', lastError: err instanceof Error ? err.message : String(err) })
-            .catch(() => undefined);
-          break; // kein Endlos-Retry — Retry-Aktion in den Einstellungen
-        } finally {
-          pipelineJobRef.current = null;
+          let job: Awaited<ReturnType<typeof pipelineApi.claimNextJob>> = null;
+          try {
+            job = await pipelineApi.claimNextJob();
+          } catch {
+            break; // IPC-Fehler — diese Plattform stilllegen, nächstes Event
+          }
+          if (!job) break;
+          if (cancelled) return;
+          pipelineJobRef.current = { id: job.id, mark: pipelineApi.markJob as PipelineMark };
+          try {
+            for (let index = job.cursor; index < job.games.length; index++) {
+              if (cancelled) return; // Cleanup requeued den Job
+              const entry = job.games[index];
+              const analysis = await analyzePgnGame(entry.pgn, settings.engineDepth, undefined, () => cancelled);
+              await api.db.saveGame(analysis);
+              await pipelineApi.markJob(job.id, { savedDelta: 1, cursorSet: index + 1 });
+            }
+            await pipelineApi.markJob(job.id, { status: 'saved' });
+            void refreshDataRef.current();
+          } catch (err) {
+            if (cancelled) return;
+            void pipelineApi
+              .markJob(job.id, { status: 'failed', lastError: err instanceof Error ? err.message : String(err) })
+              .catch(() => undefined);
+            break; // kein Endlos-Retry — Retry-Aktion in den Einstellungen
+          } finally {
+            pipelineJobRef.current = null;
+          }
         }
       }
     };
     void drive();
     return () => {
       cancelled = true;
-      const jobId = pipelineJobRef.current;
-      if (jobId) {
+      const active = pipelineJobRef.current;
+      if (active) {
         // Requeue nur aus 'analyzing' erlaubt (markJob-Guard) — fertige/failed Jobs unberührt.
-        void getElectron()?.chesscom.markJob(jobId, { status: 'queued' })?.catch(() => undefined);
+        void active.mark(active.id, { status: 'queued' })?.catch(() => undefined);
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

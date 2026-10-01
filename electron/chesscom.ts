@@ -51,7 +51,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * Requests) wird bis zu 2× wiederholt, Retry-After wird respektiert;
  * andere Netzwerkfehler werden einmalig wiederholt. Timeouts bleiben terminal.
  */
-async function fetchJsonWithBackoff(url: string): Promise<Response> {
+export async function fetchJsonWithBackoff(url: string, accept: string = 'application/json'): Promise<Response> {
   let lastError: unknown = null;
   for (let attempt = 0; attempt < 3; attempt++) {
     const controller = new AbortController();
@@ -60,7 +60,7 @@ async function fetchJsonWithBackoff(url: string): Promise<Response> {
       const response = await fetch(url, {
         headers: {
           'User-Agent': USER_AGENT,
-          Accept: 'application/json',
+          Accept: accept,
         },
         signal: controller.signal,
       });
