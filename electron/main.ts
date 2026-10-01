@@ -6,7 +6,7 @@ import { ChessDatabase } from './db';
 import { fetchMonthlyGames, fetchUserProfile } from './chesscom';
 import { cancelJob, claimNextJob, createJob, markJob, readPipeline, resumeStaleJobs } from './chesscomPipeline';
 import { writeJsonFileAtomic } from './jsonStore';
-import { AppSettings, GameAnalysis } from '../src/types/chess';
+import { AppSettings, GameAnalysis, APP_SETTINGS_DEFAULTS, normalizeAppSettings } from '../src/types/chess';
 
 // Single-Instance-Lock: mehrere App-Instanzen würden games_db.json gegenseitig
 // beschädigen (T05).
@@ -31,24 +31,18 @@ function getSettingsPath(): string {
 }
 
 function loadSettings(): AppSettings {
-  const defaultSettings: AppSettings = {
-    playerName: 'PlayerA',
-    stockfishPath: engine.getPath(),
-    engineDepth: 14,
-    soundEnabled: true,
-    theme: 'chesscom-green',
-  };
-
   try {
     const sPath = getSettingsPath();
     if (fs.existsSync(sPath)) {
+      // Phase 6: Normalisierung (Typ-Guards + Klampen) — alte settings.json lädt
+      // unverändert, fehlende/ungültige Felder erhalten die zentralen Defaults.
       const parsed = JSON.parse(fs.readFileSync(sPath, 'utf-8'));
-      return { ...defaultSettings, ...parsed };
+      return normalizeAppSettings(parsed, engine.getPath());
     }
   } catch (e) {
     console.error('Failed to load settings:', e);
   }
-  return defaultSettings;
+  return normalizeAppSettings(undefined, engine.getPath());
 }
 
 /**
@@ -57,7 +51,7 @@ function loadSettings(): AppSettings {
  */
 function saveSettings(settings: Partial<AppSettings>): AppSettings {
   const current = loadSettings();
-  const updated = { ...current, ...settings };
+  const updated = normalizeAppSettings({ ...current, ...settings }, engine.getPath());
   writeJsonFileAtomic(getSettingsPath(), updated);
   return updated;
 }
@@ -274,10 +268,21 @@ ipcMain.handle('chesscom:jobs:cancel', (_, id: string) => {
 
 // IPC Settings Handlers
 ipcMain.handle('settings:get', async () => {
-  return loadSettings();
+  const settings = loadSettings();
+  engine.setEngineOptions(settings.engineThreads, settings.engineHashMb);
+  return settings;
 });
 
 ipcMain.handle('settings:save', async (_, newSettings: Partial<AppSettings>) => {
   // Rejected Promise erreicht den Renderer → UI kann echten Fehler zeigen (T05).
-  return saveSettings(newSettings);
+  const updated = saveSettings(newSettings);
+  engine.setEngineOptions(updated.engineThreads, updated.engineHashMb);
+  return updated;
+});
+
+// Phase 6: Datenpfad + Ordner-Öffnung (Daten & Datenschutz)
+ipcMain.handle('app:get-data-path', () => app.getPath('userData'));
+ipcMain.handle('app:open-data-folder', async () => {
+  const err = await shell.openPath(app.getPath('userData'));
+  if (err) throw new Error(err);
 });

@@ -59,6 +59,10 @@ export interface ElectronAPI {
     markJob: (id: string, patch: { savedDelta?: number; failedDelta?: number; cursorSet?: number; status?: 'queued' | 'analyzing' | 'saved' | 'failed' | 'cancelled'; lastError?: string }) => Promise<PipelineJobInfo | null>;
     cancelJob: (id: string) => Promise<PipelineJobInfo | null>;
   };
+  data: {
+    getPath: () => Promise<string>;
+    openFolder: () => Promise<void>;
+  };
   settings: {
     get: () => Promise<AppSettings | null>;
     save: (settings: Partial<AppSettings>) => Promise<AppSettings>;

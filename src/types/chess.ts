@@ -89,6 +89,8 @@ export interface GameMetadata {
 
 export interface GameAnalysis extends GameMetadata {
   pgn: string;
+  /** Version der Bewertungs-/POV-Pipeline; ältere Daten können repariert werden. */
+  analysisVersion?: number;
   accuracyWhite: number;
   accuracyBlack: number;
   summaryWhite: QualitySummary;
@@ -216,10 +218,110 @@ export interface ArchiveItem extends GameMetadata {
   blunderCount: number;
 }
 
+/** Wiederholungsabstände (Phase 6): Preset oder explizite Intervallliste in Tagen. */
+export interface ReviewScheduleConfig {
+  mode: 'preset' | 'custom';
+  preset: 'frequent' | 'normal' | 'relaxed';
+  /** Nur mode 'custom': monoton steigende Intervalle (Tage), 1–8 Stufen. */
+  intervalsDays?: number[];
+}
+
 export interface AppSettings {
   playerName: string;
+  /** Synchronisierung — getrennte Konten (leer = nicht konfiguriert). */
+  chessComUsername: string;
+  lichessUsername: string;
+  /** Discovery-Job beim App-Start; Standard aus (Brief-Punkt 4). */
+  autoSyncOnStartup: boolean;
+  /** Auto-Sync legt analysierende Jobs an; aus → nur manueller Sync. */
+  autoAnalyzeNewGames: boolean;
   stockfishPath: string;
   engineDepth: number;
+  /** UCI setoption — sicher geklemmt (1–4 Threads, 16–512 MB). */
+  engineThreads: number;
+  engineHashMb: number;
   soundEnabled: boolean;
+  /** Review overlays. Old settings files receive defaults via normalizeAppSettings. */
+  showBestMoveArrows: boolean;
+  showThreatArrows: boolean;
+  /** Wiederholungsabstände für alle Trainingsformate. */
+  trainingSchedule: ReviewScheduleConfig;
+  /** Version des Settings-Schemas; Normalisierung füllt fehlende/ungültige Felder. */
+  settingsVersion: number;
   theme: 'chesscom-green' | 'chesscom-dark' | 'glass';
+}
+
+/** Zentrale Defaults — electron/main.ts und Renderer nutzen dieselbe Quelle. */
+export const APP_SETTINGS_DEFAULTS: AppSettings = {
+  playerName: 'PlayerA',
+  chessComUsername: '',
+  lichessUsername: '',
+  autoSyncOnStartup: false,
+  autoAnalyzeNewGames: true,
+  stockfishPath: 'engine/stockfish.exe',
+  engineDepth: 14,
+  engineThreads: 1,
+  engineHashMb: 64,
+  soundEnabled: true,
+  showBestMoveArrows: true,
+  showThreatArrows: true,
+  trainingSchedule: { mode: 'preset', preset: 'normal' },
+  settingsVersion: 1,
+  theme: 'chesscom-green',
+};
+
+const TRAINING_PRESETS = ['frequent', 'normal', 'relaxed'] as const;
+
+/** Ungültige/grenzfällige Werte normalisieren (Brief-Punkt 7). */
+export function normalizeTrainingSchedule(raw: unknown): ReviewScheduleConfig {
+  const p = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const preset = TRAINING_PRESETS.includes(p.preset as ReviewScheduleConfig['preset'])
+    ? (p.preset as ReviewScheduleConfig['preset'])
+    : 'normal';
+  if (p.mode !== 'custom' || !Array.isArray(p.intervalsDays)) {
+    return { mode: 'preset', preset };
+  }
+  const minDays = 10 * 60 / (24 * 60 * 60); // kürzeste Stufe = 10 Minuten
+  const days = p.intervalsDays
+    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= minDays && v <= 365)
+    .map((v) => Math.round(v * 1000) / 1000);
+  const increasing: number[] = [];
+  for (const d of days) {
+    const last = increasing[increasing.length - 1];
+    if (!increasing.length || d > last) increasing.push(d);
+  }
+  if (increasing.length === 0) return { mode: 'preset', preset };
+  return { mode: 'custom', preset, intervalsDays: increasing.slice(0, 8) };
+}
+
+/** Alte settings.json lädt unverändert; fehlende Felder erhalten Defaults. */
+export function normalizeAppSettings(parsed: unknown, stockfishPathFallback?: string): AppSettings {
+  const p = (parsed && typeof parsed === 'object' ? parsed : {}) as Record<string, unknown>;
+  const bool = (v: unknown, fallback: boolean): boolean => (typeof v === 'boolean' ? v : fallback);
+  const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+  const clampInt = (v: unknown, lo: number, hi: number, fallback: number): number => {
+    const n = typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : NaN;
+    return Number.isNaN(n) ? fallback : Math.max(lo, Math.min(hi, n));
+  };
+  return {
+    playerName: str(p.playerName) || APP_SETTINGS_DEFAULTS.playerName,
+    chessComUsername: str(p.chessComUsername),
+    lichessUsername: str(p.lichessUsername),
+    autoSyncOnStartup: bool(p.autoSyncOnStartup, APP_SETTINGS_DEFAULTS.autoSyncOnStartup),
+    autoAnalyzeNewGames: bool(p.autoAnalyzeNewGames, APP_SETTINGS_DEFAULTS.autoAnalyzeNewGames),
+    stockfishPath:
+      (typeof p.stockfishPath === 'string' && p.stockfishPath.trim()) ||
+      stockfishPathFallback ||
+      APP_SETTINGS_DEFAULTS.stockfishPath,
+    engineDepth: clampInt(p.engineDepth, 1, 30, APP_SETTINGS_DEFAULTS.engineDepth),
+    engineThreads: clampInt(p.engineThreads, 1, 4, APP_SETTINGS_DEFAULTS.engineThreads),
+    engineHashMb: clampInt(p.engineHashMb, 16, 512, APP_SETTINGS_DEFAULTS.engineHashMb),
+    soundEnabled: bool(p.soundEnabled, APP_SETTINGS_DEFAULTS.soundEnabled),
+    showBestMoveArrows: bool(p.showBestMoveArrows, true),
+    showThreatArrows: bool(p.showThreatArrows, true),
+    trainingSchedule: normalizeTrainingSchedule(p.trainingSchedule),
+    settingsVersion: 1,
+    theme:
+      p.theme === 'chesscom-dark' || p.theme === 'glass' ? p.theme : APP_SETTINGS_DEFAULTS.theme,
+  };
 }

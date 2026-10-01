@@ -17,7 +17,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import type { Chess as ChessInstance } from 'chess.js';
-import type { EngineEvalResult } from '../src/types/chess';
+import type { EngineEvalResult, MoveAnalysis } from '../src/types/chess';
 import type { parsePgnMetadata as ParsePgnMeta, extractMovesFromPgn as ExtractMoves } from '../src/utils/pgn';
 import type { classifyMove as ClassifyMove, formatEval as FormatEval, calculateWinChance as CalcWinChance, terminalEval as TerminalEval, legalEngineArrow as LegalEngineArrow } from '../src/utils/analysis';
 import type { writeJsonFileAtomic as WriteJsonAtomic } from '../electron/jsonStore';
@@ -37,6 +37,7 @@ const { classifyMove, formatEval, calculateWinChance, terminalEval, legalEngineA
   terminalEval: typeof TerminalEval;
   legalEngineArrow: typeof LegalEngineArrow;
 };
+const { threatenedPieceArrows, capturedMaterial } = require('../src/utils/boardPresentation') as typeof import('../src/utils/boardPresentation');
 const { writeJsonFileAtomic } = require('../electron/jsonStore') as { writeJsonFileAtomic: typeof WriteJsonAtomic };
 const { LineAssembler, isValidFen } = require('../electron/uci') as {
   LineAssembler: typeof LineAssemblerType;
@@ -473,6 +474,19 @@ check('Grüner Pfeil zeigt legalen nächsten Zug', replyArrow?.from === 'e7' && 
 check('Bestzug aus der vorherigen Stellung wird unterdrückt', legalEngineArrow(afterE4.fen(), 'e2e4') === null);
 check('Ungültige oder veraltete Engine-Daten erzeugen keinen Pfeil', legalEngineArrow(afterE4.fen(), 'bad') === null);
 
+section('Review-Brett: Bedrohungen und geschlagene Figuren');
+const threatenedRook = '4k3/8/8/8/8/3p4/4R3/4K3 w - - 0 1';
+check('Oranger Pfeil zeigt Angriff auf wertvollere Figur', threatenedPieceArrows(threatenedRook).some(arrow => arrow.from === 'd3' && arrow.to === 'e2'));
+check('Startstellung ohne relevante Bedrohung bleibt frei', threatenedPieceArrows(new Chess().fen()).length === 0);
+check('Ungültige FEN erzeugt keine Bedrohungspfeile', threatenedPieceArrows('invalid').length === 0);
+const exchangeMoves = extractMovesFromPgn('1. e4 d5 2. exd5 Qxd5 *') as unknown as MoveAnalysis[];
+const afterWhiteCapture = capturedMaterial(exchangeMoves, 3);
+const afterExchange = capturedMaterial(exchangeMoves, 4);
+check('Geschlagener Bauer erscheint zuerst bei Weiß', afterWhiteCapture.byWhite.join() === 'p' && afterWhiteCapture.byBlack.length === 0 && afterWhiteCapture.whiteLead === 1);
+check('Nach Rückschlag zeigen beide Seiten ihre Beute und keinen Materialvorsprung', afterExchange.byWhite.join() === 'p' && afterExchange.byBlack.join() === 'p' && afterExchange.whiteLead === 0 && afterExchange.blackLead === 0);
+const promoted = capturedMaterial([{ color: 'w', uci: 'a7a8q', captured: 'r' } as MoveAnalysis], 1);
+check('Umwandlung zählt beim Materialvorsprung zusätzlich zum Schlagzug', promoted.byWhite.join() === 'r' && promoted.whiteLead === 13);
+
 // ---------------------------------------------------------------------------
 // R03 — TrainingJudge: unbelastbare Bewertungen erzeugen 'uncertain' statt
 // falscher Verdikte; Remis mit belegtem Matt-Bestzug ist Gewinnverspielung.
@@ -556,6 +570,14 @@ applyReview(s7, 'legacy-uuid-2:3', 'correct', T0);
 const r07IdMap: Record<string, string> = { 'legacy-uuid-1': r07IdA, 'legacy-uuid-2': r07IdA };
 check('R07: Lernschlüssel wandern zur aktuellen ID (Werte erhalten, Legacy-Key bleibt)', migrateGameIdKeys(s7, r07IdMap) === 1 && !!s7.reviews[r07IdA + ':3'] && s7.reviews[r07IdA + ':3'].dueAt === T0 + INTERVALS_MS[1] && !!s7.reviews['legacy-uuid-2:3']);
 check('R07: Migration idempotent', migrateGameIdKeys(s7, r07IdMap) === 0);
+
+// ── Phase 6 — Settings: Normalisierung (alte Dateien + Klampen) ──
+const { normalizeAppSettings, normalizeTrainingSchedule } = require('../src/types/chess') as typeof import('../src/types/chess');
+const p6Old = normalizeAppSettings({ playerName: 'Kim', engineDepth: 999, engineThreads: -5, theme: 'neon' });
+check('P6: alte settings.json lädt unverändert, neue Felder erhalten Defaults', p6Old.playerName === 'Kim' && p6Old.engineDepth === 30 && p6Old.engineThreads === 1 && p6Old.chessComUsername === '' && p6Old.autoSyncOnStartup === false && p6Old.autoAnalyzeNewGames === true && p6Old.trainingSchedule.preset === 'normal' && p6Old.theme === 'chesscom-green' && p6Old.settingsVersion === 1);
+check('P6: ungültige Felder normalisiert (Typ-Fallback + Klampen)', normalizeAppSettings({ engineHashMb: 'x', engineDepth: 0 }).engineHashMb === 64 && normalizeAppSettings({ engineDepth: 0 }).engineDepth === 1);
+check('P6: custom-Schedule validiert (steigend, gefiltert, max 8)', JSON.stringify(normalizeTrainingSchedule({ mode: 'custom', preset: 'relaxed', intervalsDays: [3, 7, 14, 30] })) === '{"mode":"custom","preset":"relaxed","intervalsDays":[3,7,14,30]}' && normalizeTrainingSchedule({ mode: 'custom', intervalsDays: [30, 3, 7] }).intervalsDays?.length === 1 && normalizeTrainingSchedule({ mode: 'custom', intervalsDays: ['x'] }).mode === 'preset');
+check('P6: unbekannter Preset-Name → normal', normalizeTrainingSchedule({ preset: 'schnell' }).preset === 'normal');
 
 // ---------------------------------------------------------------------------
 console.log(`\n════════════════════════════════`);

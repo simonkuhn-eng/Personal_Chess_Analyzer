@@ -31,6 +31,10 @@ export const electronAPI = {
       ipcRenderer.invoke('chesscom:jobs:mark', id, patch),
     cancelJob: (id: string) => ipcRenderer.invoke('chesscom:jobs:cancel', id),
   },
+  data: {
+    getPath: () => ipcRenderer.invoke('app:get-data-path'),
+    openFolder: () => ipcRenderer.invoke('app:open-data-folder'),
+  },
   settings: {
     get: () => ipcRenderer.invoke('settings:get'),
     save: (settings: Partial<AppSettings>) => ipcRenderer.invoke('settings:save', settings),

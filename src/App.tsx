@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { GameAnalysis, AppSettings, PlayerStats, ArchiveItem, MissedIdea } from './types/chess';
+import { GameAnalysis, AppSettings, PlayerStats, ArchiveItem, MissedIdea, APP_SETTINGS_DEFAULTS } from './types/chess';
+import { resolvePlayerColor } from './utils/moveInsights';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Chessboard } from './components/Chessboard';
+import { CapturedPieces } from './components/CapturedPieces';
 import { EvalBar } from './components/EvalBar';
 import { EvalChart } from './components/EvalChart';
 import { ReviewPanel } from './components/ReviewPanel';
@@ -17,6 +19,7 @@ import { TopMovesPanel } from './components/TopMovesPanel';
 import { sounds } from './utils/sound';
 import { analyzePgnGame } from './utils/analyzeGame';
 import { legalEngineArrow, reviewBadgeQuality } from './utils/analysis';
+import { capturedMaterial, threatenedPieceArrows } from './utils/boardPresentation';
 import {
   Sparkles,
   FolderKanban,
@@ -28,13 +31,7 @@ import {
   BookOpen,
 } from 'lucide-react';
 
-const DEFAULT_SETTINGS: AppSettings = {
-  playerName: 'PlayerA',
-  stockfishPath: 'engine/stockfish.exe',
-  engineDepth: 14,
-  soundEnabled: true,
-  theme: 'chesscom-green',
-};
+const DEFAULT_SETTINGS: AppSettings = APP_SETTINGS_DEFAULTS;
 
 export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'review' | 'archive' | 'analytics' | 'training' | 'openings'>('review');
@@ -101,7 +98,7 @@ export const App: React.FC = () => {
           if (latest) {
             setCurrentGame(latest);
             setCurrentPly(0);
-            setIsFlipped(latest.black.toLowerCase().includes(playerName.toLowerCase()) && !latest.white.toLowerCase().includes(playerName.toLowerCase()));
+            setIsFlipped(resolvePlayerColor(latest.white, latest.black, playerName) === 'b');
           }
         }
       } catch (err) {
@@ -222,10 +219,9 @@ export const App: React.FC = () => {
     setActiveTab('review');
 
     // Automatically orient board to user's perspective
-    const isUserBlack =
-      analyzedGame.black.toLowerCase().includes(settings.playerName.toLowerCase()) &&
-      !analyzedGame.white.toLowerCase().includes(settings.playerName.toLowerCase());
-    setIsFlipped(isUserBlack);
+    // Phase 6: exakte Namenszuordnung (resolvePlayerColor) statt Substring —
+    // fremde Partien mit ähnlichen Namen werden nicht falsch zugewiesen.
+    setIsFlipped(resolvePlayerColor(analyzedGame.white, analyzedGame.black, settings.playerName.trim()) === 'b');
   };
 
   // T16: chess.com-Pipeline-Driver — persistierte Jobs seriell abarbeiten:
@@ -320,10 +316,7 @@ export const App: React.FC = () => {
       if (fullGame) {
         setCurrentGame(fullGame);
         setCurrentPly(startPly);
-        const isUserBlack =
-          fullGame.black.toLowerCase().includes(settings.playerName.toLowerCase()) &&
-          !fullGame.white.toLowerCase().includes(settings.playerName.toLowerCase());
-        setIsFlipped(isUserBlack);
+        setIsFlipped(resolvePlayerColor(fullGame.white, fullGame.black, settings.playerName.trim()) === 'b');
         setActiveTab('review');
       }
     }
@@ -405,10 +398,13 @@ export const App: React.FC = () => {
   const currentPositionEval = currentMove?.evalAfter || currentGame?.moves[0]?.evalBefore;
   // Das Brett zeigt fenAfter. Der grüne Pfeil muss deshalb aus genau dieser
   // Stellung stammen (nächster Zug), nicht aus evalBefore des letzten Zugs.
-  const bestMoveArrow = currentGame
+  const bestMoveArrow = currentGame && settings.showBestMoveArrows !== false
     ? legalEngineArrow(currentFen, currentPositionEval?.bestMoveUci)
     : null;
-  const lastMoveWasError = currentMove?.quality === 'mistake' || currentMove?.quality === 'blunder';
+  const threatArrows = currentGame && settings.showThreatArrows !== false
+    ? threatenedPieceArrows(currentFen)
+    : [];
+  const captures = currentGame ? capturedMaterial(currentGame.moves, currentPly) : null;
   const currentScoreCp = currentPositionEval?.scoreCp || 0;
   const currentMate = currentPositionEval?.mate;
 
@@ -507,21 +503,24 @@ export const App: React.FC = () => {
                     <strong>{isFlipped ? currentGame.white : currentGame.black}</strong>
                     <span>{isFlipped ? 'Weiß' : 'Schwarz'}</span>
                   </div>
+                  {captures && <CapturedPieces color={isFlipped ? 'w' : 'b'} pieces={isFlipped ? captures.byWhite : captures.byBlack} lead={isFlipped ? captures.whiteLead : captures.blackLead} />}
                   <Chessboard
                     fen={currentFen}
                     isFlipped={isFlipped}
                     lastMove={lastMoveHighlight}
                     bestMoveArrow={bestMoveArrow}
+                    threatArrows={threatArrows}
                     interactive={false}
                   />
                   <div className="board-player-label board-player-bottom">
                     <strong>{isFlipped ? currentGame.black : currentGame.white}</strong>
                     <span>{isFlipped ? 'Schwarz' : 'Weiß'}</span>
                   </div>
-                  {(bestMoveArrow || lastMoveWasError) && (
+                  {captures && <CapturedPieces color={isFlipped ? 'b' : 'w'} pieces={isFlipped ? captures.byBlack : captures.byWhite} lead={isFlipped ? captures.blackLead : captures.whiteLead} />}
+                  {(bestMoveArrow || threatArrows.length > 0) && (
                     <div className="board-arrow-legend" aria-label="Bedeutung der Pfeile">
                       {bestMoveArrow && <span><i className="board-arrow-legend-green" aria-hidden="true" /> Grün: bester nächster Zug</span>}
-                      {lastMoveWasError && <span><i className="board-arrow-legend-orange" aria-hidden="true" /> Orange: letzter Zug war ein Fehler</span>}
+                      {threatArrows.length > 0 && <span><i className="board-arrow-legend-orange" aria-hidden="true" /> Orange: bedrohte Figur</span>}
                     </div>
                   )}
                 </div>

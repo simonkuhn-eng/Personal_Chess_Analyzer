@@ -108,9 +108,18 @@ export class StockfishEngine {
   /** Serialisiert alle UCI-Suchen: nie zwei `go depth` mit gemischten info-Zeilen. */
   private queue: Promise<unknown> = Promise.resolve();
   private disposed = false;
+  /** Phase 6: UCI-Optionen (Threads/Hash) — angewandt vor der nächsten Suche. */
+  private desiredThreads = 1;
+  private desiredHashMb = 64;
 
   constructor() {
     this.currentPath = this.getDefaultPath();
+  }
+
+  /** Phase 6: Engine-Threads/Hash setzen (UCI) — Anwendung vor der nächsten Suche. */
+  setEngineOptions(threads: number, hashMb: number): void {
+    this.desiredThreads = Math.max(1, Math.min(4, Math.round(threads) || 1));
+    this.desiredHashMb = Math.max(16, Math.min(512, Math.round(hashMb) || 64));
   }
 
   getDefaultPath(): string {
@@ -658,6 +667,9 @@ export class StockfishEngine {
       const movesSuffix = historyUci.length > 0 ? ` moves ${historyUci.join(' ')}` : '';
       try {
         session.proc.stdin?.write(`setoption name MultiPV value ${multiPv}\n`);
+        // Phase 6: Threads/Hash vor jeder Suche (setoption nur im Idle-Zustand — hier idle).
+        session.proc.stdin?.write(`setoption name Threads value ${this.desiredThreads}\n`);
+        session.proc.stdin?.write(`setoption name Hash value ${this.desiredHashMb}\n`);
         session.proc.stdin?.write(`position fen ${fen}${movesSuffix}\n`);
         session.proc.stdin?.write(`go depth ${requestedDepth}\n`);
       } catch {
