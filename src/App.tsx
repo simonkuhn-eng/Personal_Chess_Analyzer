@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { GameAnalysis, AppSettings, PlayerStats, ArchiveItem, MissedIdea, APP_SETTINGS_DEFAULTS } from './types/chess';
 import { resolvePlayerColor } from './utils/moveInsights';
+import { setReviewSchedule } from './utils/reviews';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Chessboard } from './components/Chessboard';
 import { CapturedPieces } from './components/CapturedPieces';
@@ -75,6 +76,29 @@ export const App: React.FC = () => {
   const autoLoadedRef = useRef(false);
 
   // Refresh DB and stats
+  // Phase 6: Auto-Sync beim Start (Brief-Punkt 4) — einmalig nach dem ersten
+  // Settings-Load; autoAnalyzeNewGames=false → keine analysierenden Jobs (nur
+  // manuell), autoSyncOnStartup=false (Default) → gar nichts. knownIds-Dedup
+  // verhindert Doppel-Partien, der Driver verarbeitet seriell (kein Sturm).
+  const autoSyncStartedRef = useRef(false);
+  const startAutoSyncIfConfigured = (appSettings: AppSettings): void => {
+    if (!appSettings.autoSyncOnStartup || !appSettings.autoAnalyzeNewGames) return;
+    const api = getElectron();
+    const tasks: Promise<unknown>[] = [];
+    const chessCom = appSettings.chessComUsername.trim();
+    const lichessName = appSettings.lichessUsername.trim();
+    if (chessCom && api?.chesscom.createJob) tasks.push(api.chesscom.createJob(chessCom, 30));
+    if (lichessName && api?.lichess.createJob) tasks.push(api.lichess.createJob(lichessName, 30));
+    if (!tasks.length) return;
+    void Promise.allSettled(tasks).then(() => window.dispatchEvent(new Event('pca-pipeline-kick')));
+  };
+
+  // Phase 6: aktive Review-Leiter an die reviews-Utils binden — dieselbe
+  // Konfiguration für alle Trainingsformate (Brief-Punkt 6).
+  useEffect(() => {
+    setReviewSchedule(settings.trainingSchedule);
+  }, [settings.trainingSchedule]);
+
   const refreshData = useCallback(async () => {
     const api = getElectron();
     if (api) {
@@ -86,6 +110,11 @@ export const App: React.FC = () => {
         if (appSettings) {
           setSettings(appSettings);
           sounds.enabled = appSettings.soundEnabled ?? true;
+          // Phase 6: Auto-Sync einmalig nach dem ersten Settings-Load
+          if (!autoSyncStartedRef.current) {
+            autoSyncStartedRef.current = true;
+            startAutoSyncIfConfigured(appSettings);
+          }
         }
 
         const playerName = appSettings?.playerName || 'PlayerA';

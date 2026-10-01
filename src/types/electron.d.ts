@@ -70,6 +70,7 @@ export interface ElectronAPI {
   data: {
     getPath: () => Promise<string>;
     openFolder: () => Promise<void>;
+    createBackup: () => Promise<{ path: string; files: number }>;
   };
   settings: {
     get: () => Promise<AppSettings | null>;

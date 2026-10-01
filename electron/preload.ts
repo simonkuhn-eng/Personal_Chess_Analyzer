@@ -43,6 +43,7 @@ export const electronAPI = {
   data: {
     getPath: () => ipcRenderer.invoke('app:get-data-path'),
     openFolder: () => ipcRenderer.invoke('app:open-data-folder'),
+    createBackup: () => ipcRenderer.invoke('app:create-backup'),
   },
   settings: {
     get: () => ipcRenderer.invoke('settings:get'),

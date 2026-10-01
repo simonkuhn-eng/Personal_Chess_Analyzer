@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { AppSettings } from '../types/chess';
+import { AppSettings, ReviewScheduleConfig } from '../types/chess';
+import { loadReviews, recalculateDueAts, saveReviews, scheduleIntervalsMs } from '../utils/reviews';
 import { X, FolderOpen, FileCode, CheckCircle, AlertTriangle, Save, CloudDownload, HardDrive } from 'lucide-react';
 
 interface SettingsModalProps {
@@ -90,6 +91,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   // aus dem Spielerprofil, weil die Quelle nicht eindeutig ermittelbar ist.
   const [chessComUsername, setChessComUsername] = useState(settings.chessComUsername);
   const [lichessUsername, setLichessUsername] = useState(settings.lichessUsername);
+  // Phase 6 W3: Wiederholungsabstände (Brief-Punkt 6) — Draft + explizite
+  // Neuberechnung; Preset-Wechsel ändert bestehende dueAt-Werte NICHT.
+  const [scheduleDraft, setScheduleDraft] = useState<ReviewScheduleConfig>(settings.trainingSchedule);
+  const [customDaysInput, setCustomDaysInput] = useState<string>(() =>
+    settings.trainingSchedule.mode === 'custom' ? (settings.trainingSchedule.intervalsDays ?? []).join(', ') : ''
+  );
+  const [recalcMsg, setRecalcMsg] = useState<string | null>(null);
+  const [recalcBusy, setRecalcBusy] = useState(false);
+  const [backupMsg, setBackupMsg] = useState<string | null>(null);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const formatIntervalMs = (ms: number): string =>
+    ms < 24 * 60 * 60 * 1000 ? `${Math.round(ms / 60000)} min` : `${Math.round(ms / (24 * 60 * 60 * 1000))} d`;
   const [depth, setDepth] = useState(settings.engineDepth);
   const [threads, setThreads] = useState(settings.engineThreads);
   const [hashMb, setHashMb] = useState(settings.engineHashMb);
@@ -145,6 +158,65 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  // ── Phase 6 W3: Training (Brief-Punkt 6) ──
+  // Eigene Intervall-Tage parsen: nur vollständige gültige Listen (≥2 Stufen)
+  // schalten auf custom um, sonst bleibt der gewählte Preset aktiv.
+  const handleCustomDaysChange = (value: string) => {
+    setCustomDaysInput(value);
+    const days = value
+      .split(',')
+      .map((part) => parseFloat(part.trim()))
+      .filter((n) => Number.isFinite(n) && n >= 10 / 1440 && n <= 365)
+      .slice(0, 8);
+    if (days.length >= 2) {
+      setScheduleDraft({ mode: 'custom', preset: scheduleDraft.preset, intervalsDays: days });
+    } else if (scheduleDraft.mode === 'custom') {
+      setScheduleDraft({ mode: 'preset', preset: scheduleDraft.preset });
+    }
+  };
+
+  // Explizite Neuberechnung: lastReviewedAt + aktive Stufe — als bewusste
+  // Aktion (nicht beim bloßen Preset-Wechsel), damit Fälligkeiten nicht
+  // heimlich springen. R08-Kontrakt: fehlgeschlagenes Speichern → echte
+  // Fehlermeldung, Store bleibt unverändert.
+  const handleRecalculate = () => {
+    if (recalcBusy) return;
+    setRecalcBusy(true);
+    setRecalcMsg(null);
+    try {
+      const name = settings.playerName.trim() || 'PlayerA';
+      const store = loadReviews(name);
+      const changed = recalculateDueAts(store, scheduleDraft, Date.now());
+      if (!saveReviews(name, store)) {
+        throw new Error('Speichern fehlgeschlagen (Speicher voll?) — Fälligkeiten unverändert.');
+      }
+      setRecalcMsg(changed > 0 ? `Fälligkeiten neu berechnet (${changed} Karten).` : 'Fälligkeiten waren bereits passend.');
+    } catch (err) {
+      setRecalcMsg(err instanceof Error ? err.message : 'Neuberechnung fehlgeschlagen.');
+    } finally {
+      setRecalcBusy(false);
+    }
+  };
+
+  // Backup (Brief-Punkt 7): Kopie aller JSON-Datendateien in backups/<Zeitstempel>/
+  // im Datenordner. Läuft im Main-Prozess; localStorage-Fortschritte sind bewusst
+  // nicht Teil davon (der Hinweistext sagt das ehrlich).
+  const handleBackup = async () => {
+    if (backupBusy) return;
+    setBackupBusy(true);
+    setBackupMsg(null);
+    try {
+      const api = window.electronAPI;
+      if (!api?.data.createBackup) throw new Error('Backup nicht verfügbar (Electron-API fehlt).');
+      const res = await api.data.createBackup();
+      setBackupMsg(`Backup erstellt: ${res.files} Datei(en) in ${res.path}`);
+    } catch (err) {
+      setBackupMsg(err instanceof Error ? err.message : 'Backup fehlgeschlagen.');
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
   /**
    * T05: Erfolg wird erst gemeldet, wenn die Persistenz ERFOLGREICH war —
    * ein abgelehntes Save (Schreibfehler, gesperrte Datei) zeigt jetzt einen
@@ -159,6 +231,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         playerName: playerName.trim() || 'PlayerA',
         chessComUsername: chessComUsername.trim(),
         lichessUsername: lichessUsername.trim(),
+        trainingSchedule: scheduleDraft,
         engineDepth: depth,
         engineThreads: threads,
         engineHashMb: hashMb,
@@ -365,6 +438,53 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </Section>
 
+          {/* ─── Training ─── */}
+          <Section title="Training">
+            <div>
+              <span style={fieldLabelStyle}>Wiederholungsabstände (Preset)</span>
+              <select
+                value={scheduleDraft.preset}
+                onChange={(e) => {
+                  const preset = e.target.value as ReviewScheduleConfig['preset'];
+                  setScheduleDraft({ mode: 'preset', preset });
+                  setCustomDaysInput('');
+                }}
+                style={inputStyle}
+              >
+                <option value="frequent">Häufig — 10 min · 1 · 2 · 4 · 7 · 14 Tage</option>
+                <option value="normal">Normal — 10 min · 1 · 3 · 7 · 14 · 30 Tage (Standard)</option>
+                <option value="relaxed">Entspannt — 10 min · 2 · 5 · 10 · 21 · 45 Tage</option>
+              </select>
+              <span style={hintStyle}>
+                Aktive Leiter: {scheduleIntervalsMs(scheduleDraft).map(formatIntervalMs).join(' · ')}
+              </span>
+            </div>
+            <div>
+              <span style={fieldLabelStyle}>Eigene Intervalle (Tage, kommagetrennt)</span>
+              <input
+                type="text"
+                value={customDaysInput}
+                onChange={(e) => handleCustomDaysChange(e.target.value)}
+                placeholder="z. B. 1, 3, 7, 14, 30"
+                style={inputStyle}
+              />
+              <span style={hintStyle}>
+                Mindestens 2 Stufen; kürzeste 10 min, längste 365 Tage; max. 8 Stufen. Leer = Preset.
+              </span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+              <span style={{ fontSize: '0.8rem', color: '#a8a6a0', lineHeight: 1.5 }}>
+                Preset-Wechsel ändert bestehende Fälligkeiten nicht — „Neu berechnen“ wendet die angezeigte
+                Leiter an (jede Karte bleibt in ihrer Stufe, nur dueAt wandert).
+              </span>
+              <button className="btn-secondary" onClick={handleRecalculate} disabled={recalcBusy} style={{ flexShrink: 0 }}>
+                <Save size={16} />
+                <span>{recalcBusy ? 'Berechne …' : 'Neu berechnen'}</span>
+              </button>
+            </div>
+            {recalcMsg && <div style={hintStyle}>{recalcMsg}</div>}
+          </Section>
+
           {/* ─── Daten & Datenschutz ─── */}
           <Section title="Daten & Datenschutz">
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
@@ -374,16 +494,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {dataPath || 'Datenpfad wird geladen …'}
                 </div>
               </div>
-              <button className="btn-secondary" onClick={handleOpenDataFolder} style={{ flexShrink: 0 }}>
-                <HardDrive size={16} />
-                <span>Ordner öffnen</span>
-              </button>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', flexShrink: 0 }}>
+                <button className="btn-secondary" onClick={handleOpenDataFolder}>
+                  <HardDrive size={16} />
+                  <span>Ordner öffnen</span>
+                </button>
+                <button className="btn-secondary" onClick={() => void handleBackup()} disabled={backupBusy}>
+                  <Save size={16} />
+                  <span>{backupBusy ? 'Erstellt Backup …' : 'Backup erstellen'}</span>
+                </button>
+              </div>
             </div>
             <span style={hintStyle}>
               Alle Daten liegen lokal auf diesem Gerät (Partien, Lernfortschritte, Einstellungen). Kein Passwort
               und keine Zugangsdaten werden gespeichert, geloggt oder exportiert. Partien importieren über
-              Archiv → PGN-Import. Backup/Export folgt in einem späteren Schritt.
+              Archiv → PGN-Import. „Backup erstellen“ kopiert alle JSON-Datendateien in einen
+              datierten Unterordner (backups/) im Datenpfad. Lernfortschritte liegen im Browser-Speicher
+              (localStorage) und sind im Datenordner nicht enthalten.
             </span>
+            {backupMsg && <div style={hintStyle}>{backupMsg}</div>}
           </Section>
 
           {/* Save Button */}

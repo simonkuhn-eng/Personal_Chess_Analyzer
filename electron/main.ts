@@ -308,3 +308,21 @@ ipcMain.handle('app:open-data-folder', async () => {
   const err = await shell.openPath(app.getPath('userData'));
   if (err) throw new Error(err);
 });
+
+// Phase 6 W3: Backup — Kopie aller JSON-Datendateien in backups/<Zeitstempel>/.
+// Keine Token beteiligt: Es werden nur lokale Dateien kopiert, nichts verlässt
+// das Gerät. Lernfortschritte (localStorage) sind bewusst nicht Teil davon.
+ipcMain.handle('app:create-backup', () => {
+  const base = app.getPath('userData');
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const dir = path.join(base, 'backups', stamp);
+  fs.mkdirSync(dir, { recursive: true });
+  let files = 0;
+  for (const name of fs.readdirSync(base)) {
+    if (!name.endsWith('.json')) continue;
+    fs.copyFileSync(path.join(base, name), path.join(dir, name));
+    files++;
+  }
+  if (files === 0) throw new Error('Keine JSON-Datendateien gefunden.');
+  return { path: dir, files };
+});

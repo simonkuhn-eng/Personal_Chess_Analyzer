@@ -15,6 +15,8 @@
  * global, damit Profilwechsel den Fortschritt nicht mischen.
  */
 
+import type { ReviewScheduleConfig } from '../types/chess';
+
 export type ReviewOutcome = 'correct' | 'help' | 'wrong';
 
 export interface ReviewEntry {
@@ -53,6 +55,58 @@ export const INTERVALS_MS = [
   30 * 24 * 60 * 60 * 1000,
 ];
 
+// ── Phase 6: konfigurierbare Wiederholungsabstände (Brief-Punkt 6) ──
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** Minimale Stufe = 10 Minuten (konsistent mit normalizeTrainingSchedule). */
+const MIN_INTERVAL_MS = 10 * 60 * 1000;
+/** Preset-Leitern in Tagen — normal = bestehende INTERVALS_MS (Vertrag). */
+export const REVIEW_PRESET_DAYS = {
+  frequent: [10 / 1440, 1, 2, 4, 7, 14],
+  normal: [10 / 1440, 1, 3, 7, 14, 30],
+  relaxed: [10 / 1440, 2, 5, 10, 21, 45],
+} as const;
+
+/** Pure Leiter-Berechnung aus einer Schedule (UI-Vorschau + Persistenz). */
+export function scheduleIntervalsMs(schedule?: ReviewScheduleConfig | null): number[] {
+  if (schedule?.mode === 'custom' && schedule.intervalsDays?.length) {
+    return schedule.intervalsDays.map((d) => Math.max(MIN_INTERVAL_MS, Math.round(d * DAY_MS)));
+  }
+  const preset = schedule?.preset ?? 'normal';
+  return REVIEW_PRESET_DAYS[preset].map((d) => Math.round(d * DAY_MS));
+}
+
+let activeIntervalsMs = INTERVALS_MS;
+
+/** App setzt die aktive Leiter bei Settings-Load/Save (alle Trainingsformate). */
+export function setReviewSchedule(schedule?: ReviewScheduleConfig | null): void {
+  activeIntervalsMs = scheduleIntervalsMs(schedule);
+}
+
+export function getActiveIntervalsMs(): number[] {
+  return activeIntervalsMs;
+}
+
+/**
+ * Explizite Neuberechnung (Brief: Preset-Wechsel ändert bestehende Fälligkeiten
+ * NICHT von selbst): dueAt = lastReviewedAt + aktive Stufe des jeweiligen
+ * Eintrags (Stufe-Index wird auf die aktive Leiter geklemmt). Rückgabe: Anzahl.
+ */
+export function recalculateDueAts(store: ReviewStore, schedule?: ReviewScheduleConfig | null, nowMs: number = Date.now()): number {
+  const intervals = scheduleIntervalsMs(schedule);
+  let changed = 0;
+  for (const entry of Object.values(store.reviews)) {
+    const idx = Math.max(0, Math.min(intervals.length - 1, entry.intervalIdx));
+    const base = typeof entry.lastReviewedAt === 'number' ? entry.lastReviewedAt : nowMs;
+    const nextDue = base + intervals[idx];
+    if (entry.dueAt !== nextDue || entry.intervalIdx !== idx) {
+      entry.dueAt = nextDue;
+      entry.intervalIdx = idx;
+      changed++;
+    }
+  }
+  return changed;
+}
+
 export function reviewsStorageKey(playerName: string): string {
   return `personal-chess-analyzer-reviews-v1:${(playerName || '').trim().toLowerCase()}`;
 }
@@ -72,7 +126,7 @@ export function loadReviews(playerName: string): ReviewStore {
       reviews[key] = {
         key,
         dueAt: entry.dueAt,
-        intervalIdx: Math.max(0, Math.min(INTERVALS_MS.length - 1, entry.intervalIdx)),
+        intervalIdx: Math.max(0, Math.min(7, entry.intervalIdx)), // max 8 Stufen (custom), kein Fortschritts-Verlust
         lapses: entry.lapses || 0,
         helps: entry.helps || 0,
         attempts: entry.attempts || 0,
@@ -119,6 +173,7 @@ export function applyReview(
   durationMs?: number
 ): ReviewEntry {
   const existing = store.reviews[key];
+  const intervals = getActiveIntervalsMs();
   const entry: ReviewEntry = existing
     ? { ...existing }
     : { key, dueAt: nowMs, intervalIdx: 0, lapses: 0, helps: 0, attempts: 0, correct: 0 };
@@ -130,17 +185,17 @@ export function applyReview(
   if (outcome === 'correct') {
     entry.attempts += 1;
     entry.correct += 1;
-    entry.intervalIdx = Math.min(INTERVALS_MS.length - 1, entry.intervalIdx + 1);
-    entry.dueAt = nowMs + INTERVALS_MS[entry.intervalIdx];
+    entry.intervalIdx = Math.min(intervals.length - 1, entry.intervalIdx + 1);
+    entry.dueAt = nowMs + intervals[entry.intervalIdx];
   } else if (outcome === 'help') {
     entry.helps += 1;
-    entry.dueAt = nowMs + INTERVALS_MS[0];
+    entry.dueAt = nowMs + intervals[0];
     // Intervall bleibt: Reveal/Hilfe steigert Beherrschung nicht.
   } else {
     entry.attempts += 1;
     entry.lapses += 1;
     entry.intervalIdx = 0;
-    entry.dueAt = nowMs + INTERVALS_MS[0];
+    entry.dueAt = nowMs + intervals[0];
   }
 
   store.reviews[key] = entry;
@@ -203,7 +258,7 @@ export function isDue(entry: ReviewEntry | undefined, nowMs: number = Date.now()
 
 /** Höchstes Intervall erreicht (30 Tage) = gemeistert. */
 export function isMastered(entry: ReviewEntry | undefined): boolean {
-  return !!entry && entry.intervalIdx >= INTERVALS_MS.length - 1;
+  return !!entry && entry.intervalIdx >= getActiveIntervalsMs().length - 1;
 }
 
 /** Menschenlesbare Fälligkeit ("in 3 Tagen", "heute", "überfällig"). */
