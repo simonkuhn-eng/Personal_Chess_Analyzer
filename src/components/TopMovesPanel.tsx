@@ -2,6 +2,7 @@ import React from 'react';
 import { formatEval } from '../utils/analysis';
 import { Chess } from 'chess.js';
 import { Cpu } from 'lucide-react';
+import { principalVariationSan } from '../utils/reviewPresentation';
 
 interface TopMove {
   uci: string;
@@ -110,21 +111,8 @@ export const TopMovesPanel: React.FC<TopMovesProps> = ({
             const isFirst = idx === 0;
 
             // Show next 2 moves from PV as continuation
-            const continuation = move.pv.slice(1, 4)
-              .map((u, i) => {
-                try {
-                  const tempChess = new Chess(fen);
-                  // Apply moves up to current
-                  for (let k = 0; k <= i; k++) {
-                    const m = move.pv[k];
-                    tempChess.move({ from: m.substring(0, 2) as import('chess.js').Square, to: m.substring(2, 4) as import('chess.js').Square, promotion: m[4] });
-                  }
-                  return tempChess.history()[tempChess.history().length - 1] || u;
-                } catch {
-                  return u;
-                }
-              })
-              .join(' ');
+            const continuation = principalVariationSan(fen, move.pv[0] === move.uci ? move.pv : [move.uci, ...move.pv])
+              .slice(1, 4).join(' ');
 
             return (
               <div

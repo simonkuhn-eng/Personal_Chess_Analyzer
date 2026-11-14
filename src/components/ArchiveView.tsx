@@ -1,15 +1,19 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArchiveItem } from '../types/chess';
 import { resolvePlayerColor } from '../utils/moveInsights';
 import { Search, FolderKanban, Trash2, ChevronRight, Trophy, Plus, CloudDownload } from 'lucide-react';
+import { QualityBadge } from './QualityBadge';
+import { needsBrilliantScan, scanBrilliantMoves } from '../utils/brilliantMoves';
 
 interface ArchiveViewProps {
   games: ArchiveItem[];
-  onOpenGame: (id: string) => void;
+  onOpenGame: (id: string, ply?: number) => void;
   onDeleteGame: (id: string) => void;
   onNewImport: () => void;
   onChessComImport: () => void;
   targetPlayer: string;
+  engineDepth: number;
+  onArchiveUpdated: () => void;
 }
 
 export const ArchiveView: React.FC<ArchiveViewProps> = ({
@@ -19,11 +23,53 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
   onNewImport,
   onChessComImport,
   targetPlayer,
+  engineDepth,
+  onArchiveUpdated,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [filterResult, setFilterResult] = useState<'all' | 'win' | 'loss' | 'draw'>('all');
+  const [onlyBrilliant, setOnlyBrilliant] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const [scanMessage, setScanMessage] = useState('');
+  const scanEpoch = useRef(0);
+  useEffect(() => {
+    setScanning(false);
+    setScanMessage('');
+    return () => { scanEpoch.current++; };
+  }, [targetPlayer]);
+  const ownBrilliants = (game: ArchiveItem) => {
+    const color = resolvePlayerColor(game.white, game.black, targetPlayer);
+    return color ? (game.brilliantMoves || []).filter(move => move.color === color) : [];
+  };
+  const unchecked = games.filter(game => resolvePlayerColor(game.white, game.black, targetPlayer) && needsBrilliantScan(game, engineDepth));
+  const totalBrilliant = games.reduce((sum, game) => sum + ownBrilliants(game).length, 0);
+  const scanArchive = async () => {
+    const api = window.electronAPI;
+    if (!api) { setScanMessage('Für die Prüfung ist die Desktop-App mit Stockfish erforderlich.'); return; }
+    const epoch = ++scanEpoch.current;
+    setScanning(true);
+    let saved = 0;
+    try {
+      for (const item of unchecked) {
+        if (epoch !== scanEpoch.current) return;
+        setScanMessage(`Prüfe Partie ${saved + 1} von ${unchecked.length} …`);
+        const game = await api.db.getGame(item.id);
+        if (!game) continue;
+        const checked = await scanBrilliantMoves(game, api.engine, engineDepth, () => epoch !== scanEpoch.current);
+        if (epoch !== scanEpoch.current) return;
+        await api.db.saveGame(checked);
+        saved++;
+      }
+      if (epoch === scanEpoch.current) setScanMessage(`${saved} Partien geprüft. Unvollständige Prüfungen können erneut gestartet werden.`);
+    } catch (error) {
+      if (epoch === scanEpoch.current) setScanMessage(`Prüfung gestoppt: ${error instanceof Error ? error.message : String(error)} (${saved} Partien gespeichert).`);
+    } finally {
+      if (epoch === scanEpoch.current) { setScanning(false); onArchiveUpdated(); }
+    }
+  };
 
   const filteredGames = games.filter((g) => {
+    if (onlyBrilliant && ownBrilliants(g).length === 0) return false;
     const term = searchTerm.toLowerCase();
     const matchesSearch =
       g.white.toLowerCase().includes(term) ||
@@ -60,6 +106,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
           alignItems: 'center',
           marginBottom: '16px',
           gap: '16px',
+          flexWrap: 'wrap',
         }}
       >
         {/* Search */}
@@ -114,6 +161,14 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
         </button>
       </div>
 
+      <div className="archive-highlights-bar">
+        <label className="archive-brilliant-filter"><input type="checkbox" checked={onlyBrilliant} onChange={event => setOnlyBrilliant(event.target.checked)} /><QualityBadge quality="brilliant" /> Nur eigene brillante Partien <span>({totalBrilliant} Züge)</span></label>
+        <span className="archive-brilliant-description" title="Lokale, konservative Bewertung: sehr guter Zug mit Figurenopfer und bestätigter Kompensation; kein bereits klar gewinnender Zug ohne Opfer. Keine exakte Nachbildung der Chess.com-Klassifizierung.">Sehr gutes Figurenopfer mit Kompensation</span>
+        {scanning ? <button className="btn-secondary" onClick={() => { scanEpoch.current++; setScanning(false); setScanMessage('Prüfung abgebrochen. Bereits gespeicherte Ergebnisse bleiben erhalten.'); onArchiveUpdated(); }}>Abbrechen</button> :
+          <button className="btn-secondary" disabled={!unchecked.length} onClick={() => void scanArchive()} title="Prüft vorhandene Analysen auf brillante Züge; nur mögliche Figurenopfer benötigen zusätzliche Engine-Suchen.">Brillanz prüfen{unchecked.length ? ` (${unchecked.length})` : ''}</button>}
+      </div>
+      {scanMessage && <p className="archive-scan-status" role="status">{scanMessage}</p>}
+
       {/* Games Table */}
       <div
         style={{
@@ -128,13 +183,13 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
         {filteredGames.length === 0 ? (
           <div style={{ textAlign: 'center', padding: '60px 20px', color: '#a8a6a0' }}>
             <FolderKanban size={48} color="#7d7b74" style={{ margin: '0 auto 16px' }} />
-            <h3 style={{ color: '#ffffff', marginBottom: '8px' }}>Keine gespeicherten Partien gefunden</h3>
+            <h3 style={{ color: '#ffffff', marginBottom: '8px' }}>{onlyBrilliant ? 'Keine brillanten Züge in dieser Auswahl' : games.length ? 'Keine passenden Partien' : 'Keine gespeicherten Partien gefunden'}</h3>
             <p style={{ fontSize: '0.9rem', marginBottom: '16px' }}>
-              Importiere ein PGN, um Partien automatisch in deiner persönlichen Datenbank abzuspeichern.
+              {onlyBrilliant ? 'Vorhandene Partien mit „Brillanz prüfen“ untersuchen. Nicht geprüfte Partien sind mit „–“ gekennzeichnet.' : games.length ? 'Passe die Suche oder die Ergebnisfilter an.' : 'Importiere ein PGN, um Partien automatisch in deiner persönlichen Datenbank abzuspeichern.'}
             </p>
-            <button className="btn-primary" onClick={onNewImport} style={{ margin: '0 auto' }}>
+            {!games.length && <button className="btn-primary" onClick={onNewImport} style={{ margin: '0 auto' }}>
               Erste Partie analysieren
-            </button>
+            </button>}
           </div>
         ) : (
           <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.88rem' }}>
@@ -146,6 +201,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                 <th style={{ padding: '14px 18px' }}>Ergebnis</th>
                 <th style={{ padding: '14px 18px' }}>Genauigkeit</th>
                 <th style={{ padding: '14px 18px' }}>Eigene Patzer</th>
+                <th style={{ padding: '14px 18px' }}>Eigene brillante Züge</th>
                 <th style={{ padding: '14px 18px', textAlign: 'right' }}>Aktionen</th>
               </tr>
             </thead>
@@ -154,6 +210,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                 // T13: exakter Resolver; bei fremden Partien (Spieler nicht
                 // beteiligt) ehrlich "–" statt der falschen Farb-Accuracy.
                 const userColor = resolvePlayerColor(game.white, game.black, targetPlayer);
+                const brilliants = ownBrilliants(game);
                 const playerAcc = userColor === 'w' ? game.accuracyWhite : game.accuracyBlack;
                 const isDraw = game.result === '1/2-1/2';
                 const isWin = !isDraw && ((game.result === '1-0' && userColor === 'w') || (game.result === '0-1' && userColor === 'b'));
@@ -217,8 +274,12 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
 
                     <td style={{ padding: '14px 18px' }}>
                       <span style={{ color: game.blunderCount > 0 ? '#ca3431' : '#81b64c', fontWeight: 700 }}>
-                        {game.blunderCount}
+                        {userColor ? game.blunderCount : '–'}
                       </span>
+                    </td>
+
+                    <td className="archive-brilliant-cell" onClick={event => event.stopPropagation()}>
+                      {brilliants.length ? <div className="archive-brilliant-links"><span className="archive-brilliant-count"><QualityBadge quality="brilliant" />{brilliants.length}</span>{brilliants.map(move => <button type="button" className="archive-brilliant-move" key={move.ply} onClick={() => onOpenGame(game.id, move.ply)} title={`Brillanten Zug ${move.moveNumber}${move.color === 'b' ? '…' : '.'} ${move.san} öffnen`}>{move.moveNumber}{move.color === 'b' ? '…' : '.'} {move.san}</button>)}</div> : <span title={userColor && needsBrilliantScan(game, engineDepth) ? 'Noch nicht vollständig auf brillante Züge geprüft' : undefined}>{userColor && !needsBrilliantScan(game, engineDepth) ? '0' : '–'}</span>}
                     </td>
 
                     <td style={{ padding: '14px 18px', textAlign: 'right' }}>

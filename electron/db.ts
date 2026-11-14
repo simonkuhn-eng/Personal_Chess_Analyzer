@@ -1,7 +1,9 @@
 import { app } from 'electron';
 import path from 'path';
 import fs from 'fs';
-import { GameAnalysis, GameMetadata, PlayerStats } from '../src/types/chess';
+import { GameAnalysis, PlayerStats, ArchiveItem } from '../src/types/chess';
+import { archiveItem } from '../src/utils/archive';
+import { annotateMissedOpportunities } from '../src/utils/missedOpportunities';
 import {
   classifyMissedIdea,
   classifyMatePattern,
@@ -14,6 +16,7 @@ import { detectOpeningFromFens } from '../src/utils/openingBook';
 import type { MissedIdea } from '../src/types/chess';
 import { writeJsonFileAtomic } from './jsonStore';
 import { isStableGameId, sameSourceIdentity, mergePreviousIds } from '../src/utils/pgn';
+import { repairAlternatingPovAnalysis } from '../src/utils/repairAlternatingPov';
 
 /**
  * T13: Zeitkontrollen einordnen — die gespeicherte API-Zeitklasse (chess.com
@@ -156,8 +159,21 @@ export class ChessDatabase {
         uniqueGames.push(game);
       }
     }
-    this.data = { games: uniqueGames };
-    if (mergedCount > 0) {
+    const repairedGames = uniqueGames.map((game) => repairAlternatingPovAnalysis(game) ?? game);
+    const repairedCount = repairedGames.filter((game, index) => game !== uniqueGames[index]).length;
+    this.data = { games: repairedGames };
+    if (repairedCount > 0) {
+      // Original vor der einmaligen Korrektur unverändert sichern.
+      const backupPath = `${this.filePath}.before-pov-repair-${Date.now()}`;
+      try {
+        fs.copyFileSync(this.filePath, backupPath, fs.constants.COPYFILE_EXCL);
+        this.save();
+        console.info(`${repairedCount} Partien mit falscher Bewertungsrichtung repariert; Backup: ${backupPath}`);
+      } catch (err) {
+        this.data = { games: uniqueGames };
+        console.error('POV-Reparatur nicht gespeichert; Original bleibt erhalten:', err);
+      }
+    } else if (mergedCount > 0) {
       try {
         this.save();
       } catch (err) {
@@ -189,6 +205,7 @@ export class ChessDatabase {
    */
   saveGame(game: GameAnalysis): GameAnalysis {
     if (this.recoveryLock) throw new Error(this.recoveryLock);
+    game = annotateMissedOpportunities(game);
     const candidateGames: GameAnalysis[] = [];
     let replacedGame: GameAnalysis | null = null;
     const existingIndex = this.data.games.findIndex((g) => g.id === game.id);
@@ -238,41 +255,14 @@ export class ChessDatabase {
    * beider Spieler, während die Genauigkeit persönlich war. Ohne Parameter
    * bleibt das alte Verhalten (beide Seiten, z. B. für neutrale Exporte).
    */
-  getGames(targetPlayer?: string): (GameMetadata & { accuracyWhite: number; accuracyBlack: number; mistakeCount: number; blunderCount: number })[] {
-    return this.data.games.map((g) => {
-      let mistakes = 0;
-      let blunders = 0;
-      const userColor = targetPlayer ? resolvePlayerColor(g.white, g.black, targetPlayer) : null;
-      for (const m of g.moves) {
-        if (userColor && m.color !== userColor) continue; // nur eigene Fehler zählen
-        if (m.quality === 'mistake') mistakes++;
-        if (m.quality === 'blunder') blunders++;
-      }
-      return {
-        id: g.id,
-        createdAt: g.createdAt,
-        event: g.event,
-        site: g.site,
-        date: g.date,
-        white: g.white,
-        black: g.black,
-        result: g.result,
-        whiteElo: g.whiteElo,
-        blackElo: g.blackElo,
-        eco: g.eco,
-        openingName: g.openingName,
-        timeControl: g.timeControl,
-        timeClass: g.timeClass,
-        accuracyWhite: g.accuracyWhite,
-        accuracyBlack: g.accuracyBlack,
-        mistakeCount: mistakes,
-        blunderCount: blunders,
-      };
-    });
+  getGames(targetPlayer?: string): ArchiveItem[] {
+    this.data.games = this.data.games.map(annotateMissedOpportunities);
+    return this.data.games.map(game => archiveItem(game, targetPlayer));
   }
 
   getGame(id: string): GameAnalysis | null {
-    return this.data.games.find((g) => g.id === id) || null;
+    const game = this.data.games.find((g) => g.id === id);
+    return game ? annotateMissedOpportunities(game) : null;
   }
 
   /** Fingerprints aller gespeicherten Partien (Dedup-Abgleich beim chess.com-Import). */

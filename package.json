@@ -12,6 +12,7 @@
     "build": "npm run build:vite && npm run build:electron",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "test": "tsx tests/regression.mts",
+    "generate:opening-catalog": "tsx scripts/generateOpeningCatalog.mts",
     "start": "electron ."
   },
   "keywords": [

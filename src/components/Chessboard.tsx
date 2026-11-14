@@ -2,7 +2,8 @@ import React, { useEffect, useState, useMemo } from 'react';
 import { Chess, Square, Move } from 'chess.js';
 import { sounds } from '../utils/sound';
 import { MoveQuality } from '../types/chess';
-import { QualityGlyph } from './QualityGlyph';
+import { QualityBadge } from './QualityBadge';
+import { boardArrowGeometry, displayBoardArrows } from '../utils/boardArrows';
 
 import wpImg from '../assets/pieces/wp.png';
 import wnImg from '../assets/pieces/wn.png';
@@ -17,7 +18,7 @@ import brImg from '../assets/pieces/br.png';
 import bqImg from '../assets/pieces/bq.png';
 import bkImg from '../assets/pieces/bk.png';
 
-const PIECE_IMAGES: Record<string, string> = {
+export const PIECE_IMAGES: Record<string, string> = {
   wP: wpImg, wN: wnImg, wB: wbImg, wR: wrImg, wQ: wqImg, wK: wkImg,
   bP: bpImg, bN: bnImg, bB: bbImg, bR: brImg, bQ: bqImg, bK: bkImg,
 };
@@ -27,6 +28,7 @@ interface ChessboardProps {
   isFlipped?: boolean;
   lastMove?: { from: string; to: string; quality?: MoveQuality; engineQuality?: MoveQuality } | null;
   bestMoveArrow?: { from: string; to: string } | null;
+  threatArrows?: Array<{ from: string; to: string }>;
   mistakeMoveArrow?: { from: string; to: string } | null;
   hintSquare?: string | null;
   /** Zweites Hinweisfeld (Ziel) für "Korrekten Zug zeigen" */
@@ -37,24 +39,12 @@ interface ChessboardProps {
   size?: number;
 }
 
-const QUALITY_ICONS: Record<MoveQuality, { color: string; text: string }> = {
-  brilliant:  { color: 'var(--color-brilliant)', text: '#ffffff' },
-  great:      { color: 'var(--color-great)', text: '#ffffff' },
-  best:       { color: 'var(--color-best)', text: '#ffffff' },
-  excellent:  { color: 'var(--color-excellent)', text: '#203211' },
-  good:       { color: 'var(--color-good)', text: '#252a12' },
-  book:       { color: 'var(--color-book)', text: '#33240c' },
-  inaccuracy: { color: 'var(--color-inaccuracy)', text: '#382706' },
-  mistake:    { color: 'var(--color-mistake)', text: '#ffffff' },
-  blunder:    { color: 'var(--color-blunder)', text: '#ffffff' },
-  miss:       { color: 'var(--color-miss)', text: '#ffffff' },
-};
-
 export const Chessboard: React.FC<ChessboardProps> = ({
   fen,
   isFlipped = false,
   lastMove,
   bestMoveArrow,
+  threatArrows = [],
   mistakeMoveArrow,
   hintSquare,
   hintTargetSquare,
@@ -214,65 +204,6 @@ export const Chessboard: React.FC<ChessboardProps> = ({
     if (!resolveTarget(from as Square, square)) setDraggedSquare(null);
   };
 
-  // Square to SVG percentage coordinate (for arrows)
-  const getSquareCenter = (sq: string) => {
-    const file = sq.charCodeAt(0) - 'a'.charCodeAt(0);
-    const rank = parseInt(sq[1], 10) - 1;
-    const col = isFlipped ? 7 - file : file;
-    const row = isFlipped ? rank : 7 - rank;
-    return { x: col * 12.5 + 6.25, y: row * 12.5 + 6.25 };
-  };
-
-  const getArrowPoints = (from: string, to: string) => {
-    const start = getSquareCenter(from);
-    const end = getSquareCenter(to);
-    const fileDistance = Math.abs(from.charCodeAt(0) - to.charCodeAt(0));
-    const rankDistance = Math.abs(parseInt(from[1], 10) - parseInt(to[1], 10));
-
-    if (fileDistance === 1 && rankDistance === 2) {
-      return `${start.x},${start.y} ${start.x},${end.y} ${end.x},${end.y}`;
-    }
-    if (fileDistance === 2 && rankDistance === 1) {
-      return `${start.x},${start.y} ${end.x},${start.y} ${end.x},${end.y}`;
-    }
-    return `${start.x},${start.y} ${end.x},${end.y}`;
-  };
-
-  const getArrowGeometry = (from: string, to: string) => {
-    const points = getArrowPoints(from, to).split(' ').map((point) => {
-      const [x, y] = point.split(',').map(Number);
-      return { x, y };
-    });
-    const tip = points[points.length - 1];
-    const previous = points[points.length - 2];
-    const dx = tip.x - previous.x;
-    const dy = tip.y - previous.y;
-    const length = Math.sqrt(dx * dx + dy * dy) || 1;
-    const unitX = dx / length;
-    const unitY = dy / length;
-    const headLength = 4.8;
-    const headWidth = 2.9;
-    const base = {
-      x: tip.x - unitX * headLength,
-      y: tip.y - unitY * headLength,
-    };
-    const perpendicularX = -unitY * headWidth;
-    const perpendicularY = unitX * headWidth;
-    const shaftEnd = {
-      x: tip.x - unitX * (headLength * 0.72),
-      y: tip.y - unitY * (headLength * 0.72),
-    };
-
-    return {
-      shaftPoints: [...points.slice(0, -1), shaftEnd].map((point) => `${point.x},${point.y}`).join(' '),
-      headPoints: [
-        `${tip.x},${tip.y}`,
-        `${base.x + perpendicularX},${base.y + perpendicularY}`,
-        `${base.x - perpendicularX},${base.y - perpendicularY}`,
-      ].join(' '),
-    };
-  };
-
   // Rochade: Der König ist der EINZIGE Stein, der 2 Felder weit ziehen darf.
   // Der Turm gleitet dann mit — ohne das wurde er bei der Rochade teleportiert.
   const castleRookMove = useMemo(() => {
@@ -369,7 +300,6 @@ export const Chessboard: React.FC<ChessboardProps> = ({
 
           const isLastDst = lastMove && lastMove.to === square;
           const moveQuality = isLastDst ? lastMove?.quality : undefined;
-          const qualityInfo = moveQuality ? QUALITY_ICONS[moveQuality] : null;
 
           return (
             <div
@@ -399,63 +329,21 @@ export const Chessboard: React.FC<ChessboardProps> = ({
 
               {isLegalTarget && !isLegalCapture && <div className="legal-move-dot" />}
 
-              {qualityInfo && moveQuality && (
-                <div
-                  className="square-quality-badge"
-                  style={{ backgroundColor: qualityInfo.color, color: qualityInfo.text }}
-                  title={lastMove?.quality}
-                >
-                  <QualityGlyph quality={moveQuality} />
-                </div>
-              )}
+              {moveQuality && <QualityBadge quality={moveQuality} className="square-quality-badge" />}
             </div>
           );
         })
       )}
 
       {/* SVG arrows layer */}
-      <svg className="arrows-overlay" viewBox="0 0 100 100">
-        {bestMoveArrow?.from && bestMoveArrow?.to && (
-          <g>
-            <polyline
-              points={getArrowGeometry(bestMoveArrow.from, bestMoveArrow.to).shaftPoints}
-              fill="none"
-              stroke="#7ac943" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" strokeOpacity="0.76"
-            />
-            <polygon
-              points={getArrowGeometry(bestMoveArrow.from, bestMoveArrow.to).headPoints}
-              fill="#7ac943" fillOpacity="0.86"
-            />
-          </g>
-        )}
-
-        {lastMove && ((lastMove.engineQuality ?? lastMove.quality) === 'blunder' || (lastMove.engineQuality ?? lastMove.quality) === 'mistake') && lastMove.from && lastMove.to && (
-          <g>
-            <polyline
-              points={getArrowGeometry(lastMove.from, lastMove.to).shaftPoints}
-              fill="none"
-              stroke="#f0a000" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" strokeOpacity="0.78"
-            />
-            <polygon
-              points={getArrowGeometry(lastMove.from, lastMove.to).headPoints}
-              fill="#f0a000" fillOpacity="0.86"
-            />
-          </g>
-        )}
-
-        {mistakeMoveArrow?.from && mistakeMoveArrow?.to && (
-          <g>
-            <polyline
-              points={getArrowGeometry(mistakeMoveArrow.from, mistakeMoveArrow.to).shaftPoints}
-              fill="none"
-              stroke="#d6423d" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" strokeOpacity="0.82"
-            />
-            <polygon
-              points={getArrowGeometry(mistakeMoveArrow.from, mistakeMoveArrow.to).headPoints}
-              fill="#d6423d" fillOpacity="0.9"
-            />
-          </g>
-        )}
+      <svg className="arrows-overlay" viewBox="0 0 100 100" aria-label="Analyse-Pfeile">
+        {displayBoardArrows(bestMoveArrow, threatArrows, mistakeMoveArrow).map(arrow => {
+          const geometry = boardArrowGeometry(arrow.from, arrow.to, isFlipped);
+          return geometry ? <path key={arrow.from + arrow.to} d={geometry.path} className={'board-arrow board-arrow-' + arrow.kind}
+            data-arrow-kind={arrow.kind} data-from={arrow.from} data-to={arrow.to}>
+            <title>{arrow.kind === 'best' ? 'Bester Zug' : arrow.kind === 'threat' ? 'Gegnerische Bedrohung' : 'Gespielter Fehler'}: {arrow.from}–{arrow.to}</title>
+          </path> : null;
+        })}
       </svg>
 
       {/* T08: Umwandlungsdialog — einheitlich für Klick UND Drag */}

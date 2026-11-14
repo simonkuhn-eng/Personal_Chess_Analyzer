@@ -74,7 +74,7 @@ export const REPERTOIRE_LINES: RepertoireLine[] = [
         atPly: 3,
         uci: 'g7g6',
         eco: 'D00 — Fianchetto-Setup',
-        note: '2...g6 bereitet das Fianchetto vor. Dein Aufbau läuft unverändert: e3, Sf3, Sbd2, Le2/Ld3. Ruhig bleiben — die Stellung wird langweilig, und langweilig ist gut für dich.',
+        note: '2...g6 bereitet das Fianchetto vor. Du kannst mit e3, Sf3 und Sbd2 weiterentwickeln. Behalte den Druck gegen d4 im Blick und entscheide anschließend zwischen Le2 und Ld3.',
         continuation: ['e2e3', 'f8g7', 'g1f3', 'g8f6', 'b1d2', 'e8g8'],
       },
       {
@@ -104,8 +104,8 @@ export const REPERTOIRE_LINES: RepertoireLine[] = [
       'Den Damenläufer über f5/g6 AKTIV entwickeln — außerhalb der Bauernkette.',
       'Solide Struktur behalten: wenig Raum, aber kaum Schwächen.',
     ],
-    mainMoves: ['e2e4', 'c7c6', 'd2d4', 'd7d5', 'b1c3', 'd5e4', 'c3e4', 'c8f5', 'e4g3', 'f5g6'],
-    tabiya: 'Klassische Tabiya erreicht (ECO B18/B19). Plan: ...e6, ...Le7, dann beide Springer entwickeln (...Sgf6, ...Sbd7) und erst danach ...0-0; der Läufer auf g6 hält ...h6/...Lh7 ggf. nur stand (Rückzug/Erhalt) oder wird getauscht.',
+    mainMoves: ['e2e4', 'c7c6', 'd2d4', 'd7d5', 'b1c3', 'd5e4', 'c3e4', 'c8f5', 'e4g3', 'f5g6', 'h2h4', 'h7h6', 'g1f3', 'b8d7', 'h4h5', 'g6h7', 'f1d3', 'h7d3', 'd1d3', 'e7e6'],
+    tabiya: 'Klassische Stellung nach 10...e6 erreicht. Der weißfeldrige Läufer wurde vor dem Schließen der Bauernkette entwickelt und gegen Ld3 getauscht. Weiter mit ...Sgf6, ...Le7 und Königssicherheit; den weißen Raumvorteil am Königsflügel beachten.',
     deviations: [
       {
         atPly: 4,
@@ -133,7 +133,7 @@ export const REPERTOIRE_LINES: RepertoireLine[] = [
         uci: 'b1d2',
         eco: 'B18 — Klassisch (Transposition)',
         note: '3.Sd2 transponiert in deine Klassische Variante — spiel weiter wie gewohnt: 3...dxe4 4.Sxe4 Lf5 5.Sg3 Lg6.',
-        continuation: ['d5e4', 'd2e4', 'c8f5', 'e4g3', 'f5g6'],
+        continuation: ['d5e4', 'd2e4', 'c8f5', 'e4g3', 'f5g6', 'h2h4', 'h7h6', 'g1f3', 'b8d7', 'h4h5', 'g6h7', 'f1d3', 'h7d3', 'd1d3', 'e7e6'],
       },
       {
         atPly: 2,
@@ -158,7 +158,7 @@ export const REPERTOIRE_LINES: RepertoireLine[] = [
     ecoBase: 'D10 → D17/D18 (Czech Variation)',
     description: 'Dein Aufbau mit Schwarz gegen 1.d4 — gleiche c6+d5-Struktur wie die Caro-Kann.',
     plan: [
-      'Mit c6 den Druck gegen c4 aufbauen, dann ...d5 spielen.',
+      'Mit ...d5 das Zentrum besetzen und den Bauern mit ...c6 stützen.',
       '...dxc4 ist kein Bauernraub: Wenn Weiß später Lxc4 schlägt, steht deine Entwicklung frei.',
       'Den Läufer über f5/g6 aktiv entwickeln — identische Ideen wie in der Caro-Kann.',
     ],

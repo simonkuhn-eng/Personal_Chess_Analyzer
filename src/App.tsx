@@ -19,7 +19,8 @@ import { SettingsModal } from './components/SettingsModal';
 import { TopMovesPanel } from './components/TopMovesPanel';
 import { sounds } from './utils/sound';
 import { analyzePgnGame } from './utils/analyzeGame';
-import { legalEngineArrow, reviewBadgeQuality } from './utils/analysis';
+import { reviewBadgeQuality } from './utils/analysis';
+import { legalReviewTopMoves, matchingLiveReview, reviewBestArrow, reviewPosition, type LiveReviewEvaluation } from './utils/reviewPresentation';
 import { capturedMaterial, threatenedPieceArrows } from './utils/boardPresentation';
 import {
   Sparkles,
@@ -46,8 +47,8 @@ export const App: React.FC = () => {
   const [currentPly, setCurrentPly] = useState<number>(0);
   const [isFlipped, setIsFlipped] = useState<boolean>(false);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
-  const [topMoves, setTopMoves] = useState<Array<{ uci: string; scoreCp: number; mate?: number; pv: string[] }>>([]);
-  const [topMovesLoading, setTopMovesLoading] = useState(false);
+  const [liveReview, setLiveReview] = useState<LiveReviewEvaluation | null>(null);
+  const [topMovesPending, setTopMovesPending] = useState(false);
 
   // Modals
   const [isImportOpen, setIsImportOpen] = useState<boolean>(false);
@@ -392,16 +393,14 @@ export const App: React.FC = () => {
   };
 
   // Current position on board
-  const currentFen =
-    !currentGame || currentPly === 0
-      ? currentGame?.moves[0]?.fenBefore || 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'
-      : currentGame.moves[currentPly - 1].fenAfter;
+  const position = reviewPosition(currentGame, currentPly);
+  const currentFen = position.fen;
 
   useEffect(() => {
     const api = getElectron();
     if (!api || !currentGame) {
-      setTopMoves([]);
-      setTopMovesLoading(false);
+      setLiveReview(null);
+      setTopMovesPending(false);
       return;
     }
 
@@ -409,18 +408,20 @@ export const App: React.FC = () => {
     // 250ms nach dem letzten Positionswechsel stellen (Coalescing), veraltete
     // Antworten verwerfen (cancelled).
     let cancelled = false;
+    setLiveReview(null);
+    setTopMovesPending(true);
     const timer = window.setTimeout(() => {
       if (cancelled) return;
-      setTopMovesLoading(true);
-      api.engine.evaluateFenMultiPv(currentFen, settings.engineDepth, 3)
-        .then((result: { moves?: Array<{ uci: string; scoreCp: number; mate?: number; pv: string[] }> }) => {
-          if (!cancelled) setTopMoves(result.moves || []);
+      api.engine.evaluateFenMultiPv(currentGame.moves[0]?.fenBefore || currentFen, settings.engineDepth, 3,
+        currentGame.moves.slice(0, position.ply).map(move => move.uci), currentFen)
+        .then(result => {
+          if (!cancelled) setLiveReview({ ...result, moves: result.moves || [], gameId: currentGame.id, fen: currentFen, requestedDepth: settings.engineDepth });
         })
         .catch(() => {
-          if (!cancelled) setTopMoves([]);
+          if (!cancelled) setLiveReview(null);
         })
         .finally(() => {
-          if (!cancelled) setTopMovesLoading(false);
+          if (!cancelled) setTopMovesPending(false);
         });
     }, 250);
 
@@ -430,7 +431,11 @@ export const App: React.FC = () => {
     };
   }, [currentFen, currentGame, settings.engineDepth]);
 
-  const currentMove = currentPly > 0 && currentGame ? currentGame.moves[currentPly - 1] : null;
+  const currentMove = position.move;
+  const currentLive = matchingLiveReview(liveReview, currentGame?.id, currentFen, settings.engineDepth);
+  const topMoves = legalReviewTopMoves(currentFen, currentLive);
+  // Gate by position synchronously: no old list during the 250ms debounce window.
+  const topMovesLoading = topMovesPending || Boolean(liveReview && !currentLive && liveReview.fen !== currentFen);
 
   const lastMoveHighlight = currentMove
     ? {
@@ -441,11 +446,11 @@ export const App: React.FC = () => {
       }
     : null;
 
-  const currentPositionEval = currentMove?.evalAfter || currentGame?.moves[0]?.evalBefore;
+  const currentPositionEval = currentLive || position.evaluation;
   // Das Brett zeigt fenAfter. Der grüne Pfeil muss deshalb aus genau dieser
   // Stellung stammen (nächster Zug), nicht aus evalBefore des letzten Zugs.
   const bestMoveArrow = currentGame && settings.showBestMoveArrows !== false
-    ? legalEngineArrow(currentFen, currentPositionEval?.bestMoveUci)
+    ? reviewBestArrow(currentFen, position.evaluation, currentLive)
     : null;
   const threatArrows = currentGame && settings.showThreatArrows !== false
     ? threatenedPieceArrows(currentFen)
@@ -565,8 +570,8 @@ export const App: React.FC = () => {
                   {captures && <CapturedPieces color={isFlipped ? 'b' : 'w'} pieces={isFlipped ? captures.byBlack : captures.byWhite} lead={isFlipped ? captures.blackLead : captures.whiteLead} />}
                   {(bestMoveArrow || threatArrows.length > 0) && (
                     <div className="board-arrow-legend" aria-label="Bedeutung der Pfeile">
-                      {bestMoveArrow && <span><i className="board-arrow-legend-green" aria-hidden="true" /> Grün: bester nächster Zug</span>}
-                      {threatArrows.length > 0 && <span><i className="board-arrow-legend-orange" aria-hidden="true" /> Orange: bedrohte Figur</span>}
+                      {bestMoveArrow && <span><i className="board-arrow-legend-green" aria-hidden="true" /> Bester nächster Zug für {position.turn === 'w' ? 'Weiß' : 'Schwarz'}</span>}
+                      {threatArrows.length > 0 && <span title="Legale mögliche Schläge des Gegners und Schachgebote; keine Behauptung einer erzwungenen Variante."><i className="board-arrow-legend-orange" aria-hidden="true" /> Mögliche gegnerische Bedrohung</span>}
                     </div>
                   )}
                 </div>
@@ -578,7 +583,7 @@ export const App: React.FC = () => {
                     fen={currentFen}
                     topMoves={topMoves}
                     isLoading={topMovesLoading}
-                    depth={settings.engineDepth}
+                    depth={currentLive?.actualDepth || settings.engineDepth}
                     currentEvalCp={currentScoreCp}
                     currentEvalMate={currentMate}
                   />
@@ -633,6 +638,8 @@ export const App: React.FC = () => {
             onNewImport={() => setIsImportOpen(true)}
             onChessComImport={() => setIsChessComOpen(true)}
             targetPlayer={settings.playerName}
+            engineDepth={settings.engineDepth}
+            onArchiveUpdated={() => void refreshData()}
           />
         )}
 

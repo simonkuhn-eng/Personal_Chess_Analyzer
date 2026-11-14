@@ -37,7 +37,7 @@ const { classifyMove, formatEval, calculateWinChance, terminalEval, legalEngineA
   terminalEval: typeof TerminalEval;
   legalEngineArrow: typeof LegalEngineArrow;
 };
-const { threatenedPieceArrows, capturedMaterial } = require('../src/utils/boardPresentation') as typeof import('../src/utils/boardPresentation');
+const { threatenedPieceArrows, capturedMaterial, capturedMaterialAfterLine } = require('../src/utils/boardPresentation') as typeof import('../src/utils/boardPresentation');
 const { writeJsonFileAtomic } = require('../electron/jsonStore') as { writeJsonFileAtomic: typeof WriteJsonAtomic };
 const { LineAssembler, isValidFen } = require('../electron/uci') as {
   LineAssembler: typeof LineAssemblerType;
@@ -306,6 +306,8 @@ const {
   formatDueIn,
   migrateGameIdKeys,
   migrateLegacySolved,
+  scheduleIntervalsMs,
+  recalculateDueAts,
 } = require('../src/utils/reviews') as typeof import('../src/utils/reviews');
 
 const T0 = 1_700_000_000_000;
@@ -473,12 +475,47 @@ const replyArrow = legalEngineArrow(afterE4.fen(), 'e7e5');
 check('Grüner Pfeil zeigt legalen nächsten Zug', replyArrow?.from === 'e7' && replyArrow?.to === 'e5');
 check('Bestzug aus der vorherigen Stellung wird unterdrückt', legalEngineArrow(afterE4.fen(), 'e2e4') === null);
 check('Ungültige oder veraltete Engine-Daten erzeugen keinen Pfeil', legalEngineArrow(afterE4.fen(), 'bad') === null);
+const reviewView = require('../src/utils/reviewPresentation') as typeof import('../src/utils/reviewPresentation');
+const arrowView = require('../src/utils/boardArrows') as typeof import('../src/utils/boardArrows');
+const qualityView = require('../src/utils/moveQuality') as typeof import('../src/utils/moveQuality');
+const liveReviewResult: import('../src/utils/reviewPresentation').LiveReviewEvaluation = {
+  gameId: 'review-game', fen: afterE4.fen(), requestedDepth: 16, depth: 16, actualDepth: 16,
+  status: 'complete', scoreCp: 20, bestMoveUci: 'c7c5', pv: ['c7c5', 'g1f3'],
+  moves: [{ uci: 'c7c5', scoreCp: 20, pv: ['c7c5', 'g1f3'] }],
+};
+const afterD4 = new Chess(); afterD4.move('d4');
+check('Auch zufällig legaler Bestzug aus einer anderen Stellung wird verworfen', !!legalEngineArrow(afterD4.fen(), 'c7c5') && reviewView.matchingLiveReview(liveReviewResult, 'review-game', afterD4.fen(), 16) === null);
+check('Live-Auswertung gehört exakt zur Partie, Stellung und eingestellten Tiefe', reviewView.matchingLiveReview(liveReviewResult, 'review-game', afterE4.fen(), 16) === liveReviewResult && reviewView.matchingLiveReview(liveReviewResult, 'other-game', afterE4.fen(), 16) === null && reviewView.matchingLiveReview(liveReviewResult, 'review-game', afterE4.fen(), 14) === null);
+check('Grüner Pfeil übernimmt denselben Bestzug wie aktuelle Top 3', reviewView.reviewBestArrow(afterE4.fen(), { ...evalBeforeEqual, bestMoveUci: 'e7e5' }, liveReviewResult)?.to === 'c5');
+check('Ohne Live-Ergebnis bleibt die gespeicherte legale Antwort verfügbar', reviewView.reviewBestArrow(afterE4.fen(), { ...evalBeforeEqual, bestMoveUci: 'e7e5' }, null)?.to === 'e5');
+check('Nicht verfügbare Engine-Ergebnisse erzeugen keine erfundenen Bestzüge', reviewView.reviewBestArrow(afterE4.fen(), { ...evalBeforeEqual, status: 'unavailable', bestMoveUci: 'e7e5' }, null) === null && reviewView.matchingLiveReview({ ...liveReviewResult, status: 'unavailable' }, 'review-game', afterE4.fen(), 16) === null);
+check('Top-3-Fortsetzung beginnt nach dem Hauptzug statt ihn zu wiederholen', reviewView.principalVariationSan(new Chess().fen(), ['e2e4', 'e7e5', 'g1f3', 'b8c6']).slice(1).join(' ') === 'e5 Nf3 Nc6');
+check('Schwarze Zugfolge und illegales Variantenende werden korrekt dargestellt', reviewView.principalVariationSan(afterE4.fen(), ['e7e5', 'g1f3', 'a1a8']).join(' ') === 'e5 Nf3');
+const setUpBlackMoves = extractMovesFromPgn('[SetUp "1"]\n[FEN "k7/8/8/8/8/8/8/K6R b - - 0 42"]\n\n42... Kb7 43. Rh7+ *') as MoveAnalysis[];
+const blackRows = reviewView.reviewMoveRows(setUpBlackMoves);
+check('Zugliste behält bei schwarzer Startstellung Farbe und tatsächliche Zugnummer', blackRows[0].number === 42 && blackRows[0].black?.ply === 1 && !blackRows[0].white && blackRows[1].number === 43 && blackRows[1].white?.ply === 2);
+check('Positionswahl wird geklemmt und benutzt die tatsächlich erreichte Stellung', reviewView.reviewPosition(deckGameForReview(), 999).fen === afterE4.fen());
+function deckGameForReview(): import('../src/types/chess').GameAnalysis { return { moves: [{ fenBefore: new Chess().fen(), fenAfter: afterE4.fen(), evalBefore: evalBeforeEqual, evalAfter: evalBeforeEqual }] } as import('../src/types/chess').GameAnalysis; }
+const arrowLayers = arrowView.displayBoardArrows({ from: 'g1', to: 'f3' }, [{ from: 'g1', to: 'f3' }, { from: 'd8', to: 'd1' }], { from: 'g1', to: 'f3' });
+check('Identische Pfeile haben genau eine Farbe und Bestzug hat Vorrang', arrowLayers.length === 2 && arrowLayers.find(arrow => arrow.from === 'g1')?.kind === 'best');
+const knightArrow = arrowView.boardArrowGeometry('g1', 'f3')!;
+const knightFlipped = arrowView.boardArrowGeometry('g1', 'f3', true)!;
+check('Springerpfeil hat einen rechten Winkel und endet im Zielfeldzentrum', knightArrow.points.length === 3 && knightArrow.tip.x === arrowView.boardSquareCenter('f3').x && knightArrow.tip.y === arrowView.boardSquareCenter('f3').y);
+check('Brettdrehen spiegelt die gesamte Pfeilsilhouette korrekt', knightArrow.polygon.every((point, i) => Math.abs(point.x + knightFlipped.polygon[i].x - 100) < 0.001 && Math.abs(point.y + knightFlipped.polygon[i].y - 100) < 0.001));
+check('Fehlerhafte oder leere Pfeile werden nicht gezeichnet', arrowView.boardArrowGeometry('bad', 'e4') === null && arrowView.displayBoardArrows({ from: 'e4', to: 'e4' }).length === 0);
+const summaryQualityCounts = qualityView.reviewQualityCounts([{ color: 'w', quality: 'blunder', openingAnnotation: 'Buchzug' }, { color: 'b', quality: 'best', openingAnnotation: 'Buchzug' }, { color: 'w', quality: 'excellent' }] as MoveAnalysis[]);
+check('Bewertungsübersicht zählt Buchfehler als Fehler und jeden Zug genau einmal', summaryQualityCounts.white.blunder === 1 && summaryQualityCounts.white.book === 0 && summaryQualityCounts.black.book === 1 && Object.values(summaryQualityCounts.white).reduce((sum, value) => sum + value, 0) === 2);
 
 section('Review-Brett: Bedrohungen und geschlagene Figuren');
 const threatenedRook = '4k3/8/8/8/8/3p4/4R3/4K3 w - - 0 1';
 check('Oranger Pfeil zeigt Angriff auf wertvollere Figur', threatenedPieceArrows(threatenedRook).some(arrow => arrow.from === 'd3' && arrow.to === 'e2'));
 check('Startstellung ohne relevante Bedrohung bleibt frei', threatenedPieceArrows(new Chess().fen()).length === 0);
 check('Ungültige FEN erzeugt keine Bedrohungspfeile', threatenedPieceArrows('invalid').length === 0);
+const pinnedAttacker = '4k3/1Q2r3/8/8/8/8/8/K3R3 w - - 0 1';
+check('Gefesselter gegnerischer Turm erzeugt keinen falschen Drohungspfeil', !threatenedPieceArrows(pinnedAttacker).some(arrow => arrow.from === 'e7' && arrow.to === 'b7'));
+const actualCheck = '4k3/8/8/8/8/8/4r3/4K3 w - - 0 1';
+check('Tatsächliches Schach wird als Bedrohung des Königs markiert', threatenedPieceArrows(actualCheck).some(arrow => arrow.from === 'e2' && arrow.to === 'e1'));
+check('Geschützter gleichwertiger Abtausch wird nicht als Materialdrohung markiert', !threatenedPieceArrows('4k3/8/8/8/8/3p4/4P3/3RK3 w - - 0 1').some(arrow => arrow.to === 'e2'));
 const exchangeMoves = extractMovesFromPgn('1. e4 d5 2. exd5 Qxd5 *') as unknown as MoveAnalysis[];
 const afterWhiteCapture = capturedMaterial(exchangeMoves, 3);
 const afterExchange = capturedMaterial(exchangeMoves, 4);
@@ -486,6 +523,10 @@ check('Geschlagener Bauer erscheint zuerst bei Weiß', afterWhiteCapture.byWhite
 check('Nach Rückschlag zeigen beide Seiten ihre Beute und keinen Materialvorsprung', afterExchange.byWhite.join() === 'p' && afterExchange.byBlack.join() === 'p' && afterExchange.whiteLead === 0 && afterExchange.blackLead === 0);
 const promoted = capturedMaterial([{ color: 'w', uci: 'a7a8q', captured: 'r' } as MoveAnalysis], 1);
 check('Umwandlung zählt beim Materialvorsprung zusätzlich zum Schlagzug', promoted.byWhite.join() === 'r' && promoted.whiteLead === 13);
+const trainingCapture = capturedMaterialAfterLine(exchangeMoves, 3, exchangeMoves[2].fenAfter, ['d8d5']);
+check('Fehlerkarten-Widerlegung ergänzt Schläge beider Seiten zur sichtbaren Stellung', trainingCapture.byWhite.join() === 'p' && trainingCapture.byBlack.join() === 'p' && trainingCapture.whiteLead === 0);
+const trainingPromotion = capturedMaterialAfterLine([], 0, '4k2r/P7/8/8/8/8/8/4K3 w - - 0 1', ['a7a8q']);
+check('Fehlerkarten-Variante zählt eine Umwandlung als Materialgewinn ohne erfundenen Schlag', trainingPromotion.byWhite.length === 0 && trainingPromotion.byBlack.length === 0 && trainingPromotion.whiteLead === 8);
 
 // ---------------------------------------------------------------------------
 // R03 — TrainingJudge: unbelastbare Bewertungen erzeugen 'uncertain' statt
@@ -585,6 +626,169 @@ const lichessBase = { sourceId: 'lichess:abc12345', pgn: '1. e4 e5', endedAt: Da
 check('P6: Lichess-Filter — Varianten/ungültige Status raus', isSupportedLichessGame(lichessBase) === true && isSupportedLichessGame({ ...lichessBase, variant: 'kingOfTheHill' }) === false && isSupportedLichessGame({ ...lichessBase, status: 'aborted' }) === false && isSupportedLichessGame({ ...lichessBase, pgn: '' }) === false);
 check('P6: Lichess-Fenster — zu-alte Partien raus', withinLichessWindow(Date.now() - 40 * 86_400_000, Date.now(), 30) === false && withinLichessWindow(Date.now() - 5 * 86_400_000, Date.now(), 30) === true);
 check('P6: Lichess-Quell-ID eindeutig präfixiert', lichessBase.sourceId.startsWith('lichess:') && !lichessBase.sourceId.includes('/'));
+
+// ── Phase 6 Welle 3 — Review-Schedule (pure, storage-frei) ──
+check('P6: Preset-Leitern — normal = bestehende INTERVALS_MS', JSON.stringify(scheduleIntervalsMs({ mode: 'preset', preset: 'normal' })) === JSON.stringify(INTERVALS_MS) && scheduleIntervalsMs(undefined).length === INTERVALS_MS.length && scheduleIntervalsMs({ mode: 'preset', preset: 'relaxed' })[1] === 2 * 86_400_000);
+check('P6: custom-Schedule → ms (10-min-Untergrenze wirkt)', JSON.stringify(scheduleIntervalsMs({ mode: 'custom', preset: 'normal', intervalsDays: [0.00694, 3, 7] })) === JSON.stringify([600_000, 3 * 86_400_000, 7 * 86_400_000]));
+check('P6: recalculateDueAts — dueAt = lastReviewedAt + Stufe der aktiven Leiter', (() => {
+  const store = mkStore();
+  store.reviews['k1'] = { key: 'k1', dueAt: 0, intervalIdx: 2, lapses: 0, helps: 0, attempts: 1, correct: 1, lastReviewedAt: 1000 };
+  const changed = recalculateDueAts(store, { mode: 'preset', preset: 'normal' }, 5000);
+  return changed === 1 && store.reviews['k1'].dueAt === 1000 + INTERVALS_MS[2] && store.reviews['k1'].intervalIdx === 2;
+})());
+
+section('Fehlerkarten: kombinierbare Fehlerarten und gespeicherte Auswahl');
+const trainingDeck = require('../src/utils/trainingDeck') as typeof import('../src/utils/trainingDeck');
+const deckQualities = ['blunder', 'mistake', 'inaccuracy', 'miss', 'good'] as const;
+const emptyDeckSummary = { brilliant: 0, great: 0, best: 0, excellent: 0, good: 0, book: 0, inaccuracy: 0, mistake: 0, blunder: 0, miss: 0 };
+const deckGame: import('../src/types/chess').GameAnalysis = {
+  ...parsePgnMetadata(PGN_MANUAL), pgn: PGN_MANUAL, openingName: 'Test Opening',
+  accuracyWhite: 50, accuracyBlack: 50, summaryWhite: emptyDeckSummary, summaryBlack: emptyDeckSummary,
+  moves: extractMovesFromPgn(PGN_MANUAL).map((move): MoveAnalysis => ({
+    ...move, quality: move.color === 'w' ? deckQualities[move.moveNumber - 1] : 'blunder',
+    evalBefore: evalBeforeEqual, evalAfter: evalBeforeEqual,
+    winChanceBefore: 50, winChanceAfter: 40, winChanceDrop: 10,
+  })),
+};
+const allDeckCards = trainingDeck.buildTrainingCards([deckGame], ' ALICE ');
+check('Deck bietet alle vier Fehlerarten, ausschließlich eigene Fehler', allDeckCards.length === 4 && allDeckCards.every(card => card.move.color === 'w' && card.move.quality !== 'good'));
+check('Einzelner Haken trainiert nur Patzer', trainingDeck.filterTrainingCards(allDeckCards, ['blunder']).length === 1 && trainingDeck.filterTrainingCards(allDeckCards, ['blunder'])[0]?.move.quality === 'blunder');
+check('Mehrere Haken vereinigen leichte und gröbere Fehler ohne Duplikate', trainingDeck.filterTrainingCards(allDeckCards, ['inaccuracy', 'mistake', 'mistake']).length === 2 && trainingDeck.filterTrainingCards(allDeckCards, ['inaccuracy', 'mistake']).every(card => card.move.quality === 'inaccuracy' || card.move.quality === 'mistake'));
+check('Alle Haken abgewählt ergibt ein leeres Deck', trainingDeck.filterTrainingCards(allDeckCards, []).length === 0);
+check('Fremdpartien und Fehler ohne Engine-Empfehlung bleiben ausgeschlossen', trainingDeck.buildTrainingCards([deckGame], 'Unbeteiligt').length === 0 && trainingDeck.buildTrainingCards([{ ...deckGame, moves: deckGame.moves.map(move => ({ ...move, evalBefore: { ...move.evalBefore, bestMoveUci: '' } })) }], 'Alice').length === 0);
+check('Fehlerarten ergänzen den bestehenden Eröffnungsfilter', trainingDeck.filterTrainingCards(trainingDeck.buildTrainingCards([deckGame], 'Alice', { opening: 'Test Opening' }), ['inaccuracy']).length === 1 && trainingDeck.buildTrainingCards([deckGame], 'Alice', { opening: 'Andere Eröffnung' }).length === 0);
+const deckSavedStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+const deckPrefStorage = new Map<string, string>();
+Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+  getItem: (key: string) => deckPrefStorage.get(key) ?? null,
+  setItem: (key: string, value: string) => { deckPrefStorage.set(key, value); },
+} });
+check('Standardauswahl erhält Patzer, Fehler und verpasste Chancen', trainingDeck.loadTrainingQualities('Alice').join(',') === 'blunder,mistake,miss');
+trainingDeck.saveTrainingQualities('Alice', ['inaccuracy']);
+check('Fehlerauswahl bleibt pro Profil gespeichert und normalisiert', trainingDeck.loadTrainingQualities(' ALICE ').join(',') === 'inaccuracy' && trainingDeck.loadTrainingQualities('Bob').join(',') === 'blunder,mistake,miss');
+trainingDeck.saveTrainingQualities('Alice', []);
+check('Absichtlich leere Auswahl bleibt nach erneutem Öffnen leer', trainingDeck.loadTrainingQualities('Alice').length === 0);
+for (const key of deckPrefStorage.keys()) deckPrefStorage.set(key, 'invalid json');
+check('Beschädigte Filtereinstellung lädt sichere Standardauswahl', trainingDeck.loadTrainingQualities('Alice').join(',') === 'blunder,mistake,miss');
+if (deckSavedStorage) Object.defineProperty(globalThis, 'localStorage', deckSavedStorage);
+else Reflect.deleteProperty(globalThis, 'localStorage');
+
+section('Eröffnungskatalog: Suche, Sterne und trainierbare Zugfolgen');
+const catalog = require('../src/utils/openingCatalog') as typeof import('../src/utils/openingCatalog');
+const caroCatalog = catalog.searchOpeningCatalog('Caro-Kann').find(entry => entry.movesUci.length >= 2);
+check('Katalog enthält ECO-Zugfolgen statt nur Stellungsnamen', catalog.OPENING_CATALOG.length > 3000 && !!caroCatalog);
+check('Suche findet Namen, deutsche Aliasform und ECO', catalog.searchOpeningCatalog('Sizilianisch').length > 0 && catalog.searchOpeningCatalog('B20').some(entry => entry.eco === 'B20'));
+check('Suche bevorzugt die Grundform vor Namensverweisen anderer Eröffnungen', catalog.searchOpeningCatalog('Sizilianisch')[0]?.name.startsWith('Sicilian Defense') && catalog.searchOpeningCatalog('Caro-Kann')[0]?.name === 'Caro-Kann Defense');
+const previewLine = { id: 'preview', eco: 'B10', name: 'Caro-Kann Defense', movesUci: ['e2e4', 'c7c6', 'd2d4', 'd7d5'] };
+const slavGroups = catalog.groupOpeningCatalogEntries(catalog.searchOpeningCatalog('slawisch'));
+const slavD10 = slavGroups.find(group => group.eco === 'D10' && group.name === 'Slav Defense');
+check('Gleich benannte Eröffnungen erscheinen als eine Gruppe mit allen Zugfolgen', !!slavD10 && slavD10.entries.length >= 3 && new Set(slavD10.entries.map(entry => entry.movesUci.join(','))).size === slavD10.entries.length);
+check('Gruppierung behält ECO-Code und Suchreihenfolge bei', slavGroups[0]?.eco === catalog.searchOpeningCatalog('slawisch')[0]?.eco && slavGroups.every(group => group.entries.every(entry => entry.eco === group.eco && entry.name === group.name)));
+check('Weiß/Schwarz-Vorschau zeigt jeweils nur eigene Züge', catalog.openingTrainingMovePreview(previewLine, 'w') === '1.e4 2.d4' && catalog.openingTrainingMovePreview(previewLine, 'b') === '1...c6 2...d5');
+check('Kurze Linie ohne schwarzen Zug ist für Schwarz nur ansehbar', !catalog.hasTrainingMove({ id: 'short', eco: 'A00', name: 'Short', movesUci: ['e2e4'] }, 'b'));
+check('Favorisierte ECO-Zugfolge wird zu spielbarem Training', !!caroCatalog && catalog.selectedOpeningLine({ id: caroCatalog.id, color: 'b' })?.mainMoves.join(',') === caroCatalog.movesUci.join(','));
+check('Kommentierter Caro-Kann-Kurs trainiert Schwarz mit Antwort c6 auf e4', catalog.selectedOpeningLine({ id: 'course:caro-kann', color: 'b' })?.color === 'b' && catalog.selectedOpeningLine({ id: 'course:caro-kann', color: 'b' })?.mainMoves.slice(0, 2).join(',') === 'e2e4,c7c6');
+if (caroCatalog) {
+  const whiteCaro = { id: caroCatalog.id, color: 'w' as const };
+  const blackCaro = { id: caroCatalog.id, color: 'b' as const };
+  const switched = catalog.changeOpeningSelectionColor([whiteCaro], whiteCaro, 'b');
+  check('Farbwechsel eines Favoriten erhält die Caro-Kann-Zugfolge und trainiert Schwarz', switched[0]?.color === 'b' && catalog.selectedOpeningLine(switched[0])?.mainMoves.join(',') === caroCatalog.movesUci.join(',') && catalog.selectedOpeningLine(switched[0])?.id !== catalog.selectedOpeningLine(whiteCaro)?.id);
+  check('Farbwechsel erzeugt keinen doppelten schwarzen Favoriten', catalog.changeOpeningSelectionColor([whiteCaro, blackCaro], whiteCaro, 'b').length === 1);
+}
+const fixedCourseSelections = catalog.defaultOpeningSelections();
+check('Kommentierte Kurse behalten die zum Text passende Trainingsfarbe', catalog.changeOpeningSelectionColor(fixedCourseSelections, { id: 'course:caro-kann', color: 'b' }, 'w') === fixedCourseSelections);
+const savedStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+const openingStorage = new Map<string, string>();
+Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+  getItem: (key: string) => openingStorage.get(key) ?? null,
+  setItem: (key: string, value: string) => { openingStorage.set(key, value); },
+} });
+check('Neues Profil startet mit drei vorhandenen Kursen', catalog.loadOpeningSelections('Profile A').length === 3);
+check('Kommentierte Kurse bleiben nach Auswahl erneut trainierbar', catalog.defaultOpeningSelections().every(selection => !!catalog.selectedOpeningLine(selection)));
+if (caroCatalog) {
+  const star = { id: caroCatalog.id, color: 'b' as const };
+  check('Stern wird pro Profil gespeichert', catalog.saveOpeningSelections('Profile A', [star]) && catalog.loadOpeningSelections('Profile A')[0]?.id === star.id && catalog.loadOpeningSelections('Profile B').length === 3);
+  check('Entsternen erhält eine absichtlich leere Auswahl', catalog.saveOpeningSelections('Profile A', []) && catalog.loadOpeningSelections('Profile A').length === 0);
+}
+if (savedStorage) Object.defineProperty(globalThis, 'localStorage', savedStorage);
+else Reflect.deleteProperty(globalThis, 'localStorage');
+
+section('Repertoiretraining: feste Seite, vollständige Zufallsvarianten und Migration');
+const repertoireTraining = require('../src/utils/openingTraining') as typeof import('../src/utils/openingTraining');
+const caroRepertoire = repertoireTraining.getOpeningRepertoire('course:caro-kann')!;
+check('Caro-Kann ist genau ein schwarzes Repertoire mit acht Varianten', caroRepertoire.color === 'b' && caroRepertoire.branches.length === 8 && repertoireTraining.searchOpeningRepertoires('caro kann').filter(item => item.name === 'Caro-Kann').length === 1);
+check('Caro-Kann enthält Hauptlinie, Vorstoß, Abtausch, Fantasy und Panov', ['Klassisch', 'Vorstoß', 'Abtausch', 'Fantasy', 'Panov'].every(name => caroRepertoire.branches.some(branch => branch.name.includes(name))));
+check('Kein Variantenpaket endet nach nur c6; klassische Linie erreicht Zug 10', caroRepertoire.branches.every(branch => repertoireTraining.openingOwnMoveCount(branch.moves, 'b') >= 4) && caroRepertoire.branches[0].moves.length === 20);
+let allRepertoireLinesLegal = true;
+let ownPolicyConsistent = true;
+for (const repertoire of repertoireTraining.OPENING_REPERTOIRES) {
+  const responseByPrefix = new Map<string, string>();
+  for (const branch of repertoire.branches) {
+    const chess = new Chess();
+    try {
+      branch.moves.forEach((uci, index) => {
+        if (chess.turn() === repertoire.color) {
+          const prefix = branch.moves.slice(0, index).join(' ');
+          if (responseByPrefix.has(prefix) && responseByPrefix.get(prefix) !== uci) ownPolicyConsistent = false;
+          responseByPrefix.set(prefix, uci);
+        }
+        repertoireTraining.playOpeningMove(chess, uci);
+      });
+      if (repertoireTraining.openingOwnMoveCount(branch.moves, repertoire.color) < 4) allRepertoireLinesLegal = false;
+    } catch { allRepertoireLinesLegal = false; }
+  }
+}
+check('Alle erzeugten Repertoirevarianten sind legal und enthalten mindestens vier eigene Züge', allRepertoireLinesLegal);
+check('Zufallswahl verändert keine eigene Antwort in identischer Zugfolge', ownPolicyConsistent);
+const branchSeen: string[] = [];
+const branchReviews = { version: 1 as const, reviews: {} };
+for (let i = 0; i < caroRepertoire.branches.length; i++) {
+  const chosen = repertoireTraining.chooseOpeningBranch(caroRepertoire.branches, branchReviews, branchSeen, () => 0)!;
+  branchSeen.push(chosen.id);
+}
+check('Alle acht Caro-Kann-Varianten kommen vor der ersten Wiederholung dran', new Set(branchSeen).size === 8);
+check('Nach vollständigem Durchlauf wird die letzte Variante nicht direkt wiederholt', repertoireTraining.chooseOpeningBranch(caroRepertoire.branches, branchReviews, branchSeen, () => 0)?.id !== branchSeen.at(-1));
+const blackTrainingBoard = new Chess();
+const startPly = repertoireTraining.advanceOpeningOpponent(blackTrainingBoard, caroRepertoire.branches[0].moves, 'b', 0);
+check('Schwarzes Training startet nach automatischem e4 mit eigener Antwort c6', startPly === 1 && blackTrainingBoard.turn() === 'b' && caroRepertoire.branches[0].moves[startPly] === 'c7c6');
+const repertoireStorageBefore = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+const repertoireStorage = new Map<string, string>();
+Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: (key: string) => repertoireStorage.get(key) ?? null, setItem: (key: string, value: string) => { repertoireStorage.set(key, value); } } });
+if (caroCatalog) {
+  catalog.saveOpeningSelections('Migration Player', [{ id: caroCatalog.id, color: 'w' }, { id: 'course:caro-kann', color: 'b' }]);
+  check('Alte weiße Caro-Kann-Einzelzeile wird ohne Dublette zum schwarzen Repertoire', repertoireTraining.loadRepertoireFavorites('Migration Player').join(',') === 'course:caro-kann');
+}
+repertoireTraining.saveRepertoireFavorites('Migration Player', []);
+check('Absichtlich leeres Repertoire bleibt leer; anderes Profil behält Standardkurse', repertoireTraining.loadRepertoireFavorites('Migration Player').length === 0 && repertoireTraining.loadRepertoireFavorites('Other Profile').length === 3);
+repertoireTraining.saveOpeningScope('Migration Player', caroRepertoire.id, [caroRepertoire.branches[0].id]);
+check('Variantenauswahl bleibt pro Repertoire und Profil gespeichert', repertoireTraining.loadOpeningScope('Migration Player', caroRepertoire).length === 1 && repertoireTraining.loadOpeningScope('Other Profile', caroRepertoire).length === 8);
+repertoireTraining.saveOpeningScope('Migration Player', caroRepertoire.id, []);
+check('Alle Varianten können bewusst abgewählt und später wieder aktiviert werden', repertoireTraining.loadOpeningScope('Migration Player', caroRepertoire).length === 0);
+if (repertoireStorageBefore) Object.defineProperty(globalThis, 'localStorage', repertoireStorageBefore);
+else Reflect.deleteProperty(globalThis, 'localStorage');
+
+section('Gemischtes Eröffnungstraining: fällige und neue Aufgaben');
+const practice = require('../src/utils/openingPractice') as typeof import('../src/utils/openingPractice');
+const { REPERTOIRE_LINES } = require('../src/data/repertoire') as typeof import('../src/data/repertoire');
+const openingSelections = catalog.defaultOpeningSelections();
+const emptyOpeningReviews = { version: 1 as const, reviews: {} };
+const newPractice = practice.planOpeningPractice(openingSelections, emptyOpeningReviews, T0, 5);
+check('Fünf neue Aufgaben aus mehreren Kursen statt nur dem ersten', newPractice.tasks.length === 5 && new Set(newPractice.tasks.slice(0, 3).map(task => task.lineId)).size === 3 && newPractice.tasks.every(task => task.kind === 'new'));
+if (caroCatalog) {
+  const ecoSelection = { id: caroCatalog.id, color: 'b' as const };
+  const ecoLine = catalog.selectedOpeningLine(ecoSelection)!;
+  const reviewKey = `opening:${ecoLine.id}`;
+  const reviewStore = { version: 1 as const, reviews: {} as Record<string, import('../src/utils/reviews').ReviewEntry> };
+  applyReview(reviewStore, reviewKey, 'wrong', T0 - INTERVALS_MS[0]);
+  const duePractice = practice.planOpeningPractice([...openingSelections, ecoSelection], reviewStore, T0, 5);
+  check('Fällige ECO-Linie kommt vor neuen Aufgaben', duePractice.tasks[0]?.reviewKey === reviewKey && duePractice.tasks[0]?.kind === 'due');
+  applyReview(reviewStore, reviewKey, 'correct', T0);
+  check('Erst künftig fällige Linie wird ausgelassen', !practice.planOpeningPractice([ecoSelection], reviewStore, T0).tasks.length);
+}
+const firstDeviation = REPERTOIRE_LINES[0].deviations[0];
+const secondDeviation = REPERTOIRE_LINES[0].deviations[1];
+const forcedTask = newPractice.tasks.find(task => task.lineId === REPERTOIRE_LINES[0].id)!;
+check('Gemischte Runde injiziert nur die gewählte Abweichung', practice.practiceDeviationCandidates([firstDeviation, secondDeviation], forcedTask, REPERTOIRE_LINES[0].id).length === 1 && practice.practiceDeviationCandidates([firstDeviation], forcedTask, 'other-line').length === 0);
 
 // ---------------------------------------------------------------------------
 console.log(`\n════════════════════════════════`);

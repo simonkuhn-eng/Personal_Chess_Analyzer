@@ -1,7 +1,11 @@
 import React from 'react';
 import { GameAnalysis, MoveAnalysis, MoveQuality } from '../types/chess';
 import { formatEval, reviewBadgeQuality } from '../utils/analysis';
-import { QualityGlyph } from './QualityGlyph';
+import { QualityBadge } from './QualityBadge';
+import { qualityAppearance } from '../utils/moveQuality';
+import { MoveQualitySummary } from './MoveQualitySummary';
+import { reviewMoveRows } from '../utils/reviewPresentation';
+import { resolvePlayerColor } from '../utils/moveInsights';
 import {
   ChevronLeft,
   ChevronRight,
@@ -27,48 +31,17 @@ interface ReviewPanelProps {
   onReanalyze: () => void;
 }
 
-const BADGE_CONFIG: Record<
-  MoveQuality,
-  { label: string; bg: string; text: string }
-> = {
-  brilliant: { label: 'Brillant', bg: 'var(--color-brilliant)', text: '#ffffff' },
-  great: { label: 'Großartig', bg: 'var(--color-great)', text: '#ffffff' },
-  best: { label: 'Bester Zug', bg: 'var(--color-best)', text: '#ffffff' },
-  excellent: { label: 'Exzellent', bg: 'var(--color-excellent)', text: '#203211' },
-  good: { label: 'Gut', bg: 'var(--color-good)', text: '#252a12' },
-  book: { label: 'Buch', bg: 'var(--color-book)', text: '#33240c' },
-  inaccuracy: { label: 'Ungenau', bg: 'var(--color-inaccuracy)', text: '#382706' },
-  mistake: { label: 'Fehler', bg: 'var(--color-mistake)', text: '#ffffff' },
-  blunder: { label: 'Patzer', bg: 'var(--color-blunder)', text: '#ffffff' },
-  miss: { label: 'Verpasst', bg: 'var(--color-miss)', text: '#ffffff' },
-};
-
-// Guard gegen unbekannte Legacy-Qualities (z. B. nach Analyse-Änderungen)
-const FALLBACK_BADGE = BADGE_CONFIG.best;
-const badgeFor = (quality: MoveQuality) => BADGE_CONFIG[quality] ?? FALLBACK_BADGE;
-
 const QualityPill: React.FC<{ quality: MoveQuality }> = ({ quality }) => {
-  const badge = badgeFor(quality);
   return (
-    <span className="quality-pill" style={{ backgroundColor: badge.bg, color: badge.text }}>
-      <span className="quality-pill-icon"><QualityGlyph quality={quality} /></span>
-      <span>{badge.label}</span>
+    <span className="quality-pill">
+      <QualityBadge quality={quality} />
+      <span>{qualityAppearance(quality).label}</span>
     </span>
   );
 };
 
 const MoveQualityMark: React.FC<{ quality: MoveQuality; title?: string }> = ({ quality, title }) => {
-  const badge = badgeFor(quality);
-  return (
-    <span
-      className="move-quality-mark"
-      style={{ backgroundColor: badge.bg, color: badge.text }}
-      title={title ?? badge.label}
-      aria-label={title ?? badge.label}
-    >
-      <QualityGlyph quality={quality} />
-    </span>
-  );
+  return <QualityBadge quality={quality} className="move-quality-mark" title={title} />;
 };
 
 export const ReviewPanel: React.FC<ReviewPanelProps> = ({
@@ -84,15 +57,11 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
 }) => {
   const currentMove: MoveAnalysis | undefined = currentPly > 0 ? game.moves[currentPly - 1] : undefined;
 
-  // Fehler/Patzer des konfigurierten Spielers — Farbe aus dem Spielernamen ableiten.
-  // Ist der Spieler nicht eindeutig zuzuordnen, werden alle Fehler gezeigt (wie bisher).
-  const target = targetPlayer.trim().toLowerCase();
-  const isUserWhite = game.white.toLowerCase().includes(target) && !game.black.toLowerCase().includes(target);
-  const isUserBlack = game.black.toLowerCase().includes(target) && !game.white.toLowerCase().includes(target);
-  const playerColor: 'w' | 'b' | null = isUserWhite ? 'w' : isUserBlack ? 'b' : null;
+  const playerColor = resolvePlayerColor(game.white, game.black, targetPlayer);
   const playerMistakes = game.moves.filter(
-    (m) => (m.quality === 'mistake' || m.quality === 'blunder') && (!playerColor || m.color === playerColor)
+    (m) => (m.quality === 'mistake' || m.quality === 'blunder') && playerColor && m.color === playerColor
   );
+  const moveRows = reviewMoveRows(game.moves);
 
   return (
     <div className="analysis-panel">
@@ -165,14 +134,16 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
         )}
       </div>
 
+      <MoveQualitySummary moves={game.moves} />
+
       {/* Move Quality Review Box (Active Move) */}
-      <div style={{ padding: '14px 18px', borderBottom: '1px solid #2b2922', background: '#24231e', minHeight: '94px' }}>
+      <div className="review-current-move" style={{ padding: '14px 18px', borderBottom: '1px solid #2b2922', background: '#24231e', minHeight: '94px' }}>
         {currentMove ? (
           <div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px', marginBottom: '6px' }}>
               <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                 <QualityPill quality={reviewBadgeQuality(currentMove)} />
-                {currentMove.openingAnnotation && (currentMove.quality === 'mistake' || currentMove.quality === 'blunder') && (
+                {(currentMove.openingAnnotation || currentMove.missedOpportunity) && (currentMove.quality === 'mistake' || currentMove.quality === 'blunder' || currentMove.quality === 'inaccuracy') && (
                   <QualityPill quality={currentMove.quality} />
                 )}
                 <span style={{ fontWeight: 700, fontSize: '0.95rem' }}>
@@ -189,6 +160,7 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
               {currentMove.openingAnnotation
                 ? `${currentMove.openingAnnotation}${currentMove.quality === 'mistake' || currentMove.quality === 'blunder' ? ` · ${currentMove.comment || ''}` : ''}`
                 : currentMove.comment}
+              {currentMove.missedOpportunity && <div style={{ marginTop: '5px', color: 'var(--color-miss)' }}>{currentMove.missedOpportunity.description}</div>}
             </div>
 
             {currentMove.evalBefore.bestMoveUci && currentMove.evalBefore.bestMoveUci !== currentMove.uci &&
@@ -216,19 +188,19 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
       </div>
 
       {/* Move List Table */}
-      <div style={{ flex: 1, overflowY: 'auto', padding: '8px 12px' }}>
+      <div className="review-move-list" style={{ flex: 1, overflowY: 'auto', padding: '8px 12px' }}>
         <div style={{ display: 'grid', gridTemplateColumns: '40px 1fr 1fr', gap: '4px', fontSize: '0.85rem' }}>
-          {Array.from({ length: Math.ceil(game.moves.length / 2) }).map((_, moveIdx) => {
-            const whiteMove = game.moves[moveIdx * 2];
-            const blackMove = game.moves[moveIdx * 2 + 1];
-            const isWhiteActive = currentPly === moveIdx * 2 + 1;
-            const isBlackActive = currentPly === moveIdx * 2 + 2;
+          {moveRows.map((row, moveIdx) => {
+            const whiteMove = row.white?.move;
+            const blackMove = row.black?.move;
+            const isWhiteActive = currentPly === row.white?.ply;
+            const isBlackActive = currentPly === row.black?.ply;
 
             return (
               <React.Fragment key={moveIdx}>
                 {/* Move Number */}
                 <div style={{ color: '#7d7b74', fontWeight: 600, padding: '4px 0' }}>
-                  {moveIdx + 1}.
+                  {row.number}.
                 </div>
 
                 {/* White Move */}
@@ -244,7 +216,7 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
                     justifyContent: 'space-between',
                     fontWeight: isWhiteActive ? 700 : 500,
                   }}
-                  onClick={() => onSelectPly(moveIdx * 2 + 1)}
+                  onClick={() => row.white && onSelectPly(row.white.ply)}
                 >
                   <span className="review-move-san">{whiteMove?.san}</span>
                   {whiteMove && (
@@ -269,7 +241,7 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
                     justifyContent: 'space-between',
                     fontWeight: isBlackActive ? 700 : 500,
                   }}
-                  onClick={() => blackMove && onSelectPly(moveIdx * 2 + 2)}
+                  onClick={() => row.black && onSelectPly(row.black.ply)}
                 >
                   <span className="review-move-san">{blackMove?.san}</span>
                   {blackMove && (

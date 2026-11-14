@@ -67,6 +67,35 @@ export interface MoveAnalysis {
   comment?: string;
   /** Eröffnungstheorie-Name dieser Stellung (getrennt von quality, T04). */
   openingAnnotation?: string;
+  /** Nachweis der lokalen, konservativen Figurenopfer-Erkennung. */
+  brilliantEvidence?: BrilliantEvidence;
+  missedOpportunity?: MissedOpportunity;
+}
+
+export interface MissedOpportunity {
+  version: number;
+  kind: 'mate' | 'material';
+  bestMoveUci: string;
+  bestSan: string;
+  bestLine: string[];
+  materialGain?: number;
+  description: string;
+  depth: number;
+}
+
+export interface BrilliantEvidence {
+  version: number;
+  piece: string;
+  square: string;
+  materialInvestment: number;
+  acceptingMoveUci: string;
+  acceptedEval: EngineEvalResult;
+  playedScoreCp: number;
+  playedMate?: number;
+  alternativeUci: string;
+  alternativeScoreCp: number;
+  alternativeMate?: number;
+  depth: number;
 }
 
 export interface GameMetadata {
@@ -100,6 +129,8 @@ export interface GameAnalysis extends GameMetadata {
   analysisPartial?: boolean;
   /** R07: frühere IDs (Legacy-UUID oder alter Stand), die zu diesem Eintrag migriert wurden — Basis der Lernschlüssel-Migration. */
   previousIds?: string[];
+  brilliantScan?: { version: number; depth: number; complete: boolean };
+  missedOpportunityVersion?: number;
 }
 
 export interface PlayerStats {
@@ -216,6 +247,9 @@ export interface ArchiveItem extends GameMetadata {
   accuracyBlack: number;
   mistakeCount: number;
   blunderCount: number;
+  brilliantCount?: number;
+  brilliantMoves?: Array<Pick<MoveAnalysis, 'ply' | 'moveNumber' | 'san' | 'color'>>;
+  brilliantScan?: GameAnalysis['brilliantScan'];
 }
 
 /** Wiederholungsabstände (Phase 6): Preset oder explizite Intervallliste in Tagen. */

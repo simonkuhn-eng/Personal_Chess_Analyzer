@@ -3,6 +3,9 @@ import { calculateMoveAccuracy, classifyMove, getPlayerWinChance, terminalEval }
 import { isKnownBookPosition, getBookOpening } from './openingBook';
 import { GameAnalysis, MoveAnalysis, EngineEvalResult, QualitySummary } from '../types/chess';
 import { Chess } from 'chess.js';
+import { ANALYSIS_VERSION } from './repairAlternatingPov';
+import { scanBrilliantMoves, BrilliantScanCancelledError } from './brilliantMoves';
+import { annotateMissedOpportunities } from './missedOpportunities';
 
 /** Wird geworfen, wenn eine laufende Analyse über shouldCancel abgebrochen wurde. */
 export class AnalysisCancelledError extends Error {
@@ -212,6 +215,7 @@ export async function analyzePgnGame(
   const completeGame: GameAnalysis = {
     ...metadata,
     pgn: sourcePgn,
+    analysisVersion: ANALYSIS_VERSION,
     accuracyWhite,
     accuracyBlack,
     summaryWhite,
@@ -220,5 +224,10 @@ export async function analyzePgnGame(
     analysisPartial,
   };
 
-  return completeGame;
+  try {
+    return annotateMissedOpportunities(await scanBrilliantMoves(completeGame, electronAPI.engine, depth, shouldCancel));
+  } catch (error) {
+    if (error instanceof BrilliantScanCancelledError) throw new AnalysisCancelledError();
+    throw error;
+  }
 }

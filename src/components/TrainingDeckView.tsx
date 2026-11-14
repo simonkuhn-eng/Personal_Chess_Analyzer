@@ -2,11 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Chess, Square } from 'chess.js';
 import { AlertCircle, CheckCircle2, Eye, Lightbulb, Play, RotateCcw, Shuffle, Target, Undo2, X } from 'lucide-react';
 import { Chessboard } from './Chessboard';
+import { CapturedPieces } from './CapturedPieces';
 import { GameAnalysis, MissedIdea, MoveAnalysis } from '../types/chess';
 import { formatEval } from '../utils/analysis';
+import { capturedMaterial, capturedMaterialAfterLine } from '../utils/boardPresentation';
 import { sounds } from '../utils/sound';
 import { useLinePlayback } from '../hooks/useLinePlayback';
-import { classifyMissedIdea, MISSED_IDEA_LABELS } from '../utils/moveInsights';
+import { MISSED_IDEA_LABELS } from '../utils/moveInsights';
+import { buildTrainingCards, filterTrainingCards, loadTrainingQualities, saveTrainingQualities, matchesTrainingQuality, TRAINING_QUALITY_OPTIONS, type TrainingCard, type TrainingQuality } from '../utils/trainingDeck';
 
 import { explainWrongMove, MoveExplanation } from '../utils/moveExplanation';
 import { judgeTrainingAttempt, TrainingJudgement } from '../utils/trainingJudge';
@@ -34,12 +37,6 @@ interface TrainingDeckViewProps {
   onClearFilter?: () => void;
 }
 
-interface TrainingCard {
-  key: string;
-  game: GameAnalysis;
-  move: MoveAnalysis;
-}
-
 const SOLVED_STORAGE_KEY = 'personal-chess-analyzer-solved-training-cards';
 const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 // T15: Sitzungsgröße begrenzen — fällige + neue Karten, nicht das ganze Deck auf einmal.
@@ -62,37 +59,62 @@ function getPlayedSan(move: MoveAnalysis): string {
   }
 }
 
-export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targetPlayer, motifFilter, openingFilter, onClearFilter }) => {
-  const cards = useMemo(() => {
-    const target = targetPlayer.trim().toLowerCase();
-    return games.flatMap((game): TrainingCard[] => {
-      const isWhite = game.white.trim().toLowerCase() === target;
-      const isBlack = game.black.trim().toLowerCase() === target;
-      const playerColor = isWhite && !isBlack ? 'w' : isBlack && !isWhite ? 'b' : null;
-      if (!playerColor) return [];
+export const TrainingDeckView: React.FC<TrainingDeckViewProps> = props => (
+  <FilteredTrainingDeck key={props.targetPlayer.trim().toLowerCase()} {...props} />
+);
 
-      return game.moves
-        .filter((move) => move.color === playerColor)
-        // Nur ernsthafte Fehler trainieren (Position deutlich verschlechtert):
-        // mistake (>= 15% Gewinnchancen-Verlust), blunder (>= 25%) und
-        // verpasste Gewinnchancen (miss, > 15%). Leichte Ungenauigkeiten
-        // (inaccuracy) flueten den Stapel nur — bewusst ausgeschlossen.
-        .filter((move) => move.quality === 'blunder' || move.quality === 'mistake' || move.quality === 'miss')
-        // Karten ohne gültige Engine-Empfehlung sind nicht lösbar — rausfiltern.
-        .filter((move) => (move.evalBefore.bestMoveUci || '').length >= 4)
-        // T18: Diagnostik-Filter — gefiltertes Training enthält nur eigene
-        // passende Karten (Motiv via classifyMissedIdea, Eröffnung exakt).
-        .filter((move) => {
-          if (openingFilter && (game.openingName || game.eco) !== openingFilter) return false;
-          if (motifFilter) {
-            const idea = classifyMissedIdea(move.fenBefore, move.evalBefore?.bestMoveUci || '', move.captured, move.evalBefore?.pv);
-            if (!idea || idea.idea !== motifFilter) return false;
-          }
-          return true;
-        })
-        .map((move) => ({ key: `${game.id}:${move.ply}`, game, move }));
-    });
-  }, [games, targetPlayer, motifFilter, openingFilter]);
+const FilteredTrainingDeck: React.FC<TrainingDeckViewProps> = ({ games, targetPlayer, motifFilter, openingFilter, onClearFilter }) => {
+  const [qualities, setQualities] = useState<TrainingQuality[]>(() => loadTrainingQualities(targetPlayer));
+  const availableCards = useMemo(
+    () => buildTrainingCards(games, targetPlayer, { motif: motifFilter, opening: openingFilter }),
+    [games, targetPlayer, motifFilter, openingFilter],
+  );
+  const cards = useMemo(() => filterTrainingCards(availableCards, qualities), [availableCards, qualities]);
+  const toggleQuality = (quality: TrainingQuality) => {
+    const next = TRAINING_QUALITY_OPTIONS.map(option => option.quality)
+      .filter(value => value === quality ? !qualities.includes(value) : qualities.includes(value));
+    saveTrainingQualities(targetPlayer, next);
+    setQualities(next);
+  };
+
+  return (
+    <div className="training-deck-view">
+      {(motifFilter || openingFilter) && <div className="training-deck-diagnostic-filter">
+        <Target size={14} />
+        <span>Trainingsfilter: {[motifFilter ? MISSED_IDEA_LABELS[motifFilter] : null, openingFilter].filter(Boolean).join(' · ')}</span>
+        <button className="btn-secondary" onClick={onClearFilter}><X size={12} /> Filter entfernen</button>
+      </div>}
+      <div className="training-deck-header">
+        <div>
+          <h2><Shuffle size={21} /> Fehlerkarten</h2>
+          <p>Partieübergreifendes Training deiner eigenen schwierigen Züge</p>
+        </div>
+        <fieldset className="training-quality-filters">
+          <legend>Welche Fehler möchtest du wiederholen?</legend>
+          <div className="training-quality-options">
+            {TRAINING_QUALITY_OPTIONS.map(option => <label key={option.quality}>
+              <input type="checkbox" checked={qualities.includes(option.quality)} onChange={() => toggleQuality(option.quality)} />
+              <span>{option.label}</span>
+              <small>{availableCards.filter(card => matchesTrainingQuality(card.move, option.quality)).length}</small>
+            </label>)}
+          </div>
+        </fieldset>
+      </div>
+      {/* Neuer Filter = neue Sitzung. Unmount beendet auch Timer, Playback und laufende Prüfungen. */}
+      <TrainingDeckSession key={JSON.stringify([qualities, motifFilter, openingFilter])}
+        cards={cards} targetPlayer={targetPlayer} motifFilter={motifFilter} openingFilter={openingFilter}
+        onClearFilter={onClearFilter} hasSelection={qualities.length > 0} hasAvailableCards={availableCards.length > 0} />
+    </div>
+  );
+};
+
+interface TrainingDeckSessionProps extends Omit<TrainingDeckViewProps, 'games'> {
+  cards: TrainingCard[];
+  hasSelection: boolean;
+  hasAvailableCards: boolean;
+}
+
+const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({ cards, targetPlayer, motifFilter, openingFilter, onClearFilter, hasSelection, hasAvailableCards }) => {
 
   // T15: gemeinsame Review-Persistenz (pro Profil) statt "dauerhaft gelöst" —
   // deterministisches SRS: fällige/neue Karten bilden die Sitzung, richtige
@@ -108,6 +130,7 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
   const [revealed, setRevealed] = useState(false);
   const [hintVisible, setHintVisible] = useState(false);
   const [lastAttempt, setLastAttempt] = useState<{ from: string; to: string } | null>(null);
+  const [lastAttemptUci, setLastAttemptUci] = useState<string | null>(null);
   const [explanation, setExplanation] = useState<MoveExplanation | null>(null);
   const [explanationLoading, setExplanationLoading] = useState(false);
   const [lastWrongUci, setLastWrongUci] = useState<string | null>(null);
@@ -257,6 +280,7 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
     playback.reset();
 
     setLastAttempt(null);
+    setLastAttemptUci(null);
     setContextMove(null);
     setExplanation(null);
     setExplanationLoading(false);
@@ -407,6 +431,7 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
     setRevealed(false);
     setHintVisible(false);
     setLastAttempt(null);
+    setLastAttemptUci(null);
   };
 
   const evaluateAfter = (fen: string) =>
@@ -488,6 +513,7 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
     if (!currentCard || feedback !== null || checking || introLock || playback.active) return;
     const playedUci = (move.from + move.to + (move.promotion || '')).toLowerCase();
     setLastAttempt({ from: move.from, to: move.to });
+    setLastAttemptUci(playedUci);
     setChecking(true);
     const gen = attemptGenRef.current;
     judgeTrainingAttempt(
@@ -525,6 +551,15 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
   };
 
   if (cards.length === 0) {
+    if (!hasSelection || hasAvailableCards) {
+      return (
+        <div className="training-deck-empty">
+          <Target size={56} color="#81b64c" />
+          <h2>{hasSelection ? 'Keine Karten für diese Fehlerarten' : 'Wähle mindestens eine Fehlerart'}</h2>
+          <p>{hasSelection ? 'Aktiviere oben weitere Fehlerarten, um passende Karten zu trainieren.' : 'Setze oben einen oder mehrere Haken, um deine Trainingsrunde zusammenzustellen.'}</p>
+        </div>
+      );
+    }
     // T18: gefiltertes Deck leer → klar benennen statt "keine Karten"
     if (motifFilter || openingFilter) {
       const filterText = [motifFilter ? MISSED_IDEA_LABELS[motifFilter] : null, openingFilter].filter(Boolean).join(' · ');
@@ -544,7 +579,7 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
       <div className="training-deck-empty">
         <Target size={56} color="#81b64c" />
         <h2>Noch keine Trainingskarten</h2>
-        <p>Importiere und analysiere eigene Partien mit Fehlern oder Patzern, damit hier dein persönliches Fehlerdeck entsteht.</p>
+        <p>Importiere und analysiere eigene Partien mit Ungenauigkeiten, Fehlern oder Patzern, damit hier dein persönliches Fehlerdeck entsteht.</p>
       </div>
     );
   }
@@ -580,7 +615,7 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
         <CheckCircle2 size={56} color="#81b64c" />
         <h2>Nichts fällig</h2>
         <p>
-          {cards.length} schwere Situationen im Deck — {deckStats.mastered} gemeistert.
+          {cards.length} Situationen im ausgewählten Deck — {deckStats.mastered} gemeistert.
           {nextDueText ? ` Nächste Wiederholung: ${nextDueText}.` : ' Alle Karten im 30-Tage-Rhythmus.'}
         </p>
         <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap' }}>
@@ -611,41 +646,26 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
   const displayLastMove = feedback === 'correct' && lastAttempt
     ? { ...lastAttempt, quality: 'best' as const }
     : displayLastBase;
+  const moveIndex = currentCard.game.moves.findIndex((gameMove) => gameMove.ply === move.ply);
+  const previousMove = moveIndex > 0 ? currentCard.game.moves[moveIndex - 1] : null;
+  const captures = previousMove && !showPlayback && displayFen === previousMove.fenBefore
+    ? capturedMaterial(currentCard.game.moves, moveIndex - 1)
+    : showPlayback
+      ? capturedMaterialAfterLine(currentCard.game.moves, moveIndex, move.fenBefore, playbackLine.slice(0, playback.ply))
+      : feedback === 'correct' && lastAttemptUci && displayFen !== move.fenBefore
+        ? capturedMaterialAfterLine(currentCard.game.moves, moveIndex, move.fenBefore, [lastAttemptUci])
+        : capturedMaterial(currentCard.game.moves, moveIndex);
+  const topColor = move.color === 'b' ? 'w' : 'b';
+  const bottomColor = move.color;
 
   return (
-    <div className="training-deck-view">
-      {/* T18: aktiver Diagnostik-Filter sichtbar + ablegbar */}
-      {(motifFilter || openingFilter) && (
-        <div style={{ background: '#24231e', border: '1px solid #81b64c', borderRadius: '8px', padding: '10px 14px', marginBottom: '12px', display: 'flex', alignItems: 'center', gap: '10px', fontSize: '0.84rem', color: '#e0dfdb' }}>
-          <Target size={14} color="#81b64c" />
-          <span>
-            Trainingsfilter:{' '}
-            {motifFilter ? MISSED_IDEA_LABELS[motifFilter] : ''}
-            {motifFilter && openingFilter ? ' · ' : ''}
-            {openingFilter || ''}
-          </span>
-          <button className="btn-secondary" onClick={onClearFilter} style={{ padding: '4px 10px', marginLeft: 'auto', fontSize: '0.78rem' }}>
-            <X size={12} />
-            <span>Filter entfernen</span>
-          </button>
-        </div>
-      )}
-      <div className="training-deck-header">
-        <div>
-          <h2><Shuffle size={21} /> Fehlerkarten</h2>
-          <p>Partieübergreifendes Training deiner eigenen schwierigen Züge</p>
-        </div>
-        <div className="training-deck-count">
-          {deckStats.mastered}/{cards.length} gemeistert · {deckStats.due + deckStats.fresh} fällig
-        </div>
-      </div>
-
       <div className="training-deck-layout">
         <div className="training-deck-board-column">
           <div className="training-deck-playerbar">
             <strong>{currentCard.game.openingName || currentCard.game.eco || 'Unbekannte Eröffnung'}</strong>
             <span>{currentCard.game.white} vs. {currentCard.game.black}</span>
           </div>
+          <CapturedPieces color={topColor} pieces={topColor === 'w' ? captures.byWhite : captures.byBlack} lead={topColor === 'w' ? captures.whiteLead : captures.blackLead} />
           <Chessboard
             fen={displayFen}
             isFlipped={move.color === 'b'}
@@ -656,13 +676,18 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
             mistakeMoveArrow={showPlayback ? null : playedArrow}
             lastMove={displayLastMove}
           />
+          <CapturedPieces color={bottomColor} pieces={bottomColor === 'w' ? captures.byWhite : captures.byBlack} lead={bottomColor === 'w' ? captures.whiteLead : captures.blackLead} />
         </div>
 
         <aside className="training-deck-panel">
+          <div className="training-deck-count">
+            {deckStats.mastered}/{cards.length} gemeistert · {deckStats.due + deckStats.fresh} fällig
+          </div>
           <div className="training-deck-meta">
             <span>Zug {moveNumber} • {move.color === 'w' ? 'Weiß' : 'Schwarz'}</span>
-            <strong>{getPlayedSan(move)} · {move.quality === 'blunder' ? 'Patzer' : move.quality === 'mistake' ? 'Fehler' : 'Ungenauigkeit'}</strong>
+            <strong>{getPlayedSan(move)} · {TRAINING_QUALITY_OPTIONS.find(option => option.quality === move.quality)?.singular || 'Fehler'}</strong>
           </div>
+          {move.missedOpportunity && <p className="training-missed-opportunity">Verpasste Chance · {move.missedOpportunity.kind === 'mate' ? 'Matt' : 'Materialgewinn'}</p>}
           <div className="training-deck-stats">
             <div><span>Vorher</span><strong>{formatEval(move.evalBefore.scoreCp, move.evalBefore.mate)}</strong></div>
             <div><span>Nachher</span><strong>{formatEval(move.evalAfter.scoreCp, move.evalAfter.mate)}</strong></div>
@@ -738,6 +763,5 @@ export const TrainingDeckView: React.FC<TrainingDeckViewProps> = ({ games, targe
           </div>
         </aside>
       </div>
-    </div>
   );
 };

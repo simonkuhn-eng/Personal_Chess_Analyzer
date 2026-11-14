@@ -108,8 +108,8 @@ export interface MoveClassification {
  * bei bekannten Eröffnungszügen das Buchsymbol im Vordergrund; schwere
  * Fehler bleiben über die gespeicherte quality zusätzlich erkennbar.
  */
-export function reviewBadgeQuality(move: Pick<MoveAnalysis, 'quality' | 'openingAnnotation'>): MoveQuality {
-  return move.openingAnnotation ? 'book' : move.quality;
+export function reviewBadgeQuality(move: Pick<MoveAnalysis, 'quality' | 'openingAnnotation' | 'missedOpportunity'>): MoveQuality {
+  return move.quality === 'brilliant' ? 'brilliant' : move.missedOpportunity ? 'miss' : move.openingAnnotation ? 'book' : move.quality;
 }
 
 /** Show an engine arrow only if its UCI move is legal on the visible board. */
