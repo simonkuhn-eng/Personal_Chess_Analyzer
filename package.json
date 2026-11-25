@@ -11,9 +11,11 @@
     "build:electron": "tsc -p tsconfig.electron.json",
     "build": "npm run build:vite && npm run build:electron",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.electron.json --noEmit",
-    "test": "tsx tests/regression.mts",
+    "test": "tsx tests/regression.mts && tsx tests/highlights.mts && tsx tests/productFixes.mts && tsx tests/dataPersistence.mts",
     "generate:opening-catalog": "tsx scripts/generateOpeningCatalog.mts",
-    "start": "electron ."
+    "package:win": "node scripts/package-windows.mjs",
+    "start": "electron .",
+    "start:standalone": "node -e \"const fs=require('fs'),cp=require('child_process'),path=require('path');const exe=path.resolve('release/PersonalChessAnalyzer-win32-x64/PersonalChessAnalyzer.exe');if(!fs.existsSync(exe)){console.error('Standalone-Build fehlt. Bitte zuerst \\\"npm run package:win\\\" ausfuehren.');process.exit(1);}const env={...process.env,NODE_ENV:'production'};delete env.ELECTRON_RUN_AS_NODE;const res=cp.spawnSync(exe,[],{cwd:path.dirname(exe),stdio:'inherit',env});process.exit(res.status??0);\""
   },
   "keywords": [
     "chess",

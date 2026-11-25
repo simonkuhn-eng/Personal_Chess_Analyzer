@@ -12,6 +12,8 @@
 import { Chess, Square } from 'chess.js';
 import { EngineEvalResult } from '../types/chess';
 import { formatEval } from './analysis';
+import { isReliableEvaluation } from './evaluationReliability';
+import { lineEvidence } from './lineEvidence';
 
 export interface MoveExplanation {
   playedSan: string;
@@ -147,12 +149,13 @@ export async function explainWrongMove(
   evalBefore: EngineEvalResult
 ): Promise<MoveExplanation | null> {
   const api = window.electronAPI;
-  if (!api?.engine?.evaluateFen) return null;
+  if (!api?.engine?.evaluateFen || !isReliableEvaluation(evalBefore)) return null;
+  const comparisonDepth = Math.max(EXPLANATION_DEPTH, evalBefore.actualDepth ?? evalBefore.depth);
 
   // T09: Cache-Key berücksichtigt BESTZUG und Tiefe — ein anderer Erwartungszug
   // (z. B. nach Re-Analyse) oder eine andere Tiefe darf nicht den gecachten
   // Text einer alten Konstellation liefern.
-  const cacheKey = `${fenBefore}|${playedUci}|${bestUci}|d${EXPLANATION_DEPTH}`;
+  const cacheKey = `${fenBefore}|${playedUci}|${bestUci}|d${comparisonDepth}|${evalBefore.scoreCp}|${evalBefore.mate}`;
   const cached = cache.get(cacheKey);
   if (cached) return cached;
 
@@ -195,6 +198,7 @@ export async function explainWrongMove(
   // Sonderfall: Fehlversuch beendet die Partie sofort (Matt/Patt gesetzt) —
   // die Engine kann solche Stellungen nicht sinnvoll bewerten.
   const afterWrong = new Chess(fenAfterWrong);
+  if (afterWrong.isCheckmate()) return null; // A legal immediate mate is always successful.
   if (afterWrong.isGameOver()) {
     const explanation: MoveExplanation = {
       playedSan,
@@ -218,7 +222,8 @@ export async function explainWrongMove(
   }
 
   // Stellung nach Fehlversuch: Widerlegung + Verschlechterung
-  const evalWrong = await api.engine.evaluateFen(fenAfterWrong, EXPLANATION_DEPTH);
+  const evalWrong = await api.engine.evaluateFen(fenAfterWrong, comparisonDepth);
+  if (!isReliableEvaluation(evalWrong, comparisonDepth)) return null;
   const evalWrongText = formatEval(evalWrong.scoreCp, evalWrong.mate);
 
   const wrongReasons: string[] = [];
@@ -256,22 +261,9 @@ export async function explainWrongMove(
   }
 
   // Wird die gerade gezogene Figur direkt geschlagen?
-  const playedTo = playedUci.substring(2, 4);
-  if (
-    refutationSan &&
-    refutationSan.includes('x') &&
-    refutationUci.substring(2, 4) === playedTo
-  ) {
-    wrongReasons.push(`Deine gerade gezogene Figur auf ${playedTo} geht direkt verloren.`);
-  }
-
-  // Materialbilanz T14: Brett-Differenz zwischen Stellung VOR dem Fehlversuch
-  // und der Endstellung der Widerlegungsvariante (max. 10 Halbzüge). Ein
-  // normaler Tausch ergibt 0 — ein Zuschlag nur, wenn in der Engine-Variante
-  // tatsächlich Material verloren geht. Promotionen natürlich erfasst.
-  const materialNet = materialBalanceDiff(fenBefore, fenAfterPv(fenAfterWrong, evalWrong.pv, 10), userColor);
-  if (materialNet <= -2) {
-    wrongReasons.push(`In der Variante stehst du Material im Wert von ca. ${-materialNet} Bauer${-materialNet === 1 ? '' : 'n'} zurück.`);
+  const materialProof = lineEvidence(fenBefore, [playedUci, ...evalWrong.pv].slice(0, 12), userColor);
+  if (materialProof?.settled && materialProof.gain <= -2) {
+    wrongReasons.push(`Die belegte Variante verliert netto ${-materialProof.gain} Materialpunkte.`);
   }
 
   // Fallback, falls die Eval-Schwelle nicht greift (z. B. positioneller Verlust)
@@ -284,7 +276,8 @@ export async function explainWrongMove(
   let bestLineSan: string[] = [];
   let evalBestText = '—';
   if (fenAfterBest) {
-    const evalBest = await api.engine.evaluateFen(fenAfterBest, EXPLANATION_DEPTH);
+    const evalBest = await api.engine.evaluateFen(fenAfterBest, comparisonDepth);
+    if (!isReliableEvaluation(evalBest, comparisonDepth)) return null;
     evalBestText = formatEval(evalBest.scoreCp, evalBest.mate);
     bestReasons.push(`Mit ${bestSan} bleibt die Stellung bei ${evalBestText} — statt ${evalWrongText} nach deinem Versuch.`);
     bestLineSan = pvToSans(fenAfterBest, evalBest.pv, 4);

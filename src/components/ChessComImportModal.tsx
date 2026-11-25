@@ -14,6 +14,7 @@ interface ChessComImportModalProps {
 }
 
 interface MonthEntry extends ChessComGameSummary {
+  entryKey: string;
   fp: string;
   isNew: boolean;
   selected: boolean;
@@ -50,6 +51,7 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
   const loadSeqRef = useRef(0);
   // T17: Abbruch laufender Analysen
   const cancelRef = useRef(false);
+  useEffect(() => { cancelRef.current = false; return () => { cancelRef.current = true; }; }, []);
   const [cancelRequested, setCancelRequested] = useState(false);
   // T16: persistierte Hintergrund-Pipeline — Discovery+Queue im Main-Prozess,
   // Analyse im App-Driver (überlebt Schließen des Modals und App-Neustart).
@@ -58,7 +60,7 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
   // T21: Escape schließt den Dialog (gleiches Verhalten wie der X-Button)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') { cancelRef.current = true; onClose(); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -125,7 +127,8 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
         const isNew = analyzable && !!gameId && !known.has(gameId) && !seenInBatch.has(gameId);
         if (gameId) seenInBatch.add(gameId);
         const fp = gameFingerprint(game.white, game.black, uciMoves);
-        mapped.push({ ...game, fp, isNew, selected: isNew, analyzable, moveCount: uciMoves.length });
+        const entryKey = `${gameId || fp}#${mapped.length}`;
+        mapped.push({ ...game, entryKey, fp, isNew, selected: isNew, analyzable, moveCount: uciMoves.length });
       }
       if (seq !== loadSeqRef.current) return; // veraltete Antwort — Monat wurde gewechselt
       setEntries(mapped);
@@ -171,9 +174,9 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
     loadMonth(username, y, m);
   };
 
-  const toggleEntry = (fp: string) => {
+  const toggleEntry = (entryKey: string) => {
     if (isAnalyzing) return;
-    setEntries((prev) => prev.map((e) => (e.fp === fp && e.isNew ? { ...e, selected: !e.selected } : e)));
+    setEntries((prev) => prev.map((e) => (e.entryKey === entryKey && e.isNew ? { ...e, selected: !e.selected } : e)));
   };
 
   const setAllSelected = (selected: boolean) => {
@@ -224,12 +227,13 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
           cancelled = true;
           break;
         }
+        if (selected[gi].endTime) analyzed.playedAt = new Date(selected[gi].endTime! * 1000).toISOString();
         last = await api.db.saveGame(analyzed);
         saved++;
         // T17: gespeicherte Einträge sofort als "Archiv" markieren statt
         // weiter als "Neu" auswählbar zu bleiben.
-        const savedFp = selected[gi].fp;
-        setEntries((prev) => prev.map((e) => (e.fp === savedFp ? { ...e, isNew: false, selected: false } : e)));
+        const savedKey = selected[gi].entryKey;
+        setEntries((prev) => prev.map((e) => (e.entryKey === savedKey ? { ...e, isNew: false, selected: false } : e)));
       } catch (err: unknown) {
         if (err instanceof AnalysisCancelledError) {
           cancelled = true;
@@ -242,7 +246,7 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
 
     setResult({ saved, failed, cancelled });
     setPhase('done');
-    if (saved > 0) {
+    if (saved > 0 && !cancelRef.current) {
       onGamesSaved(last);
     }
   };
@@ -263,7 +267,7 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
             <span>Neue chess.com-Partien laden</span>
           </h2>
           {!isAnalyzing && (
-            <button className="btn-icon" onClick={onClose}>
+            <button className="btn-icon" onClick={() => { cancelRef.current = true; onClose(); }}>
               <X size={18} />
             </button>
           )}
@@ -332,9 +336,9 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
             </div>
 
             <div style={{ maxHeight: '280px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '14px', paddingRight: '4px' }}>
-              {entries.map((entry, idx) => (
+              {entries.map((entry) => (
                 <div
-                  key={`${entry.fp}-${idx}`}
+                  key={entry.entryKey}
                   style={{
                     display: 'flex',
                     alignItems: 'center',
@@ -350,7 +354,7 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
                     <input
                       type="checkbox"
                       checked={entry.selected}
-                      onChange={() => toggleEntry(entry.fp)}
+                      onChange={() => toggleEntry(entry.entryKey)}
                       disabled={isAnalyzing}
                       style={{ accentColor: '#81b64c', width: '16px', height: '16px', cursor: 'pointer' }}
                     />
@@ -433,7 +437,7 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
         {/* Actions */}
         <div style={{ display: 'flex', gap: '10px' }}>
           {phase === 'done' ? (
-            <button className="btn-primary" onClick={onClose} style={{ flex: 1, padding: '12px' }}>
+            <button className="btn-primary" onClick={() => { cancelRef.current = true; onClose(); }} style={{ flex: 1, padding: '12px' }}>
               <CheckCircle2 size={18} />
               <span>Schließen</span>
             </button>

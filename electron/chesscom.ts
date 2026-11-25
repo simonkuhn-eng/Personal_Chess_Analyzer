@@ -161,3 +161,30 @@ export async function fetchMonthlyGames(username: string, year: number, month: n
   summaries.sort((a, b) => (b.endTime || 0) - (a.endTime || 0));
   return summaries;
 }
+
+/** Find the latest completed standard game, including accounts inactive for
+ * more than a month. Fetch serially and stop as soon as a matching game exists.
+ * API: https://www.chess.com/news/view/published-data-api#pubapi-endpoint-games-archive-list
+ */
+export async function fetchLatestGame(username: string): Promise<ChessComGameSummary | null> {
+  const name = username.trim();
+  if (!/^[A-Za-z0-9_-]{1,30}$/.test(name)) {
+    throw new Error('Bitte hinterlege einen gültigen Chess.com-Benutzernamen in den Einstellungen.');
+  }
+  const response = await fetchJsonWithBackoff(`https://api.chess.com/pub/player/${encodeURIComponent(name)}/games/archives`);
+  if (response.status === 404) throw new Error(`Chess.com-Benutzer "${name}" wurde nicht gefunden.`);
+  if (!response.ok) throw new Error(`Chess.com-Archive konnten nicht geladen werden (HTTP ${response.status}).`);
+  const payload = await response.json() as { archives?: unknown };
+  if (!Array.isArray(payload.archives)) throw new Error('Chess.com hat keine gültige Archivliste zurückgegeben.');
+  const months = [...new Set(payload.archives.flatMap(value => {
+    const match = typeof value === 'string' ? value.match(/\/games\/(\d{4})\/(\d{2})$/) : null;
+    return match && Number(match[2]) >= 1 && Number(match[2]) <= 12 ? [`${match[1]}/${match[2]}`] : [];
+  }))].sort().reverse();
+  for (const month of months) {
+    const [year, number] = month.split('/').map(Number);
+    const games = await fetchMonthlyGames(name, year, number);
+    const latest = games.find(game => (!game.rules || game.rules === 'chess') && ['1-0', '0-1', '1/2-1/2'].includes(game.result));
+    if (latest) return latest;
+  }
+  return null;
+}

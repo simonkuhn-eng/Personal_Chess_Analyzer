@@ -1,11 +1,13 @@
+import { isReliableEvaluation } from './evaluationReliability';
 import { parsePgnMetadata, extractMovesFromPgn } from './pgn';
-import { calculateMoveAccuracy, classifyMove, getPlayerWinChance, terminalEval } from './analysis';
+import { calculateMoveAccuracy, classifyMove, getPlayerWinChance, terminalEval, MOVE_CLASSIFICATION_VERSION } from './analysis';
 import { isKnownBookPosition, getBookOpening } from './openingBook';
 import { GameAnalysis, MoveAnalysis, EngineEvalResult, QualitySummary } from '../types/chess';
 import { Chess } from 'chess.js';
 import { ANALYSIS_VERSION } from './repairAlternatingPov';
-import { scanBrilliantMoves, BrilliantScanCancelledError } from './brilliantMoves';
+import { scanBrilliantMoves, BrilliantScanCancelledError, BrilliantEngineUnavailableError, BRILLIANT_VERSION } from './brilliantMoves';
 import { annotateMissedOpportunities } from './missedOpportunities';
+import { FORCED_MOVE_VERSION } from './forcedMoves';
 
 /** Wird geworfen, wenn eine laufende Analyse über shouldCancel abgebrochen wurde. */
 export class AnalysisCancelledError extends Error {
@@ -81,7 +83,7 @@ export async function analyzePgnGame(
         'Stockfish ist nicht verfügbar — die Partie wurde NICHT analysiert. Bitte Engine-Pfad in den Einstellungen prüfen.'
       );
     }
-    if (previousEval.status === 'partial') {
+    if (!isReliableEvaluation(previousEval)) {
       analysisPartial = true;
     }
   }
@@ -98,6 +100,7 @@ export async function analyzePgnGame(
       throw new AnalysisCancelledError();
     }
     const m = rawMoves[i];
+    const isForced = board.moves({ verbose: true }).length === 1;
     onProgress?.(i + 1, rawMoves.length);
 
     // Simulator weiterschalten — chess.js 1.4.0 wirft bei illegalen Zügen;
@@ -131,7 +134,7 @@ export async function analyzePgnGame(
           'Stockfish ist nicht verfügbar — die Partie wurde NICHT analysiert. Bitte Engine-Pfad in den Einstellungen prüfen.'
         );
       }
-      if (currentEval.status === 'partial') {
+      if (!isReliableEvaluation(currentEval)) {
         analysisPartial = true;
       }
     }
@@ -142,6 +145,8 @@ export async function analyzePgnGame(
       evalBefore: previousEval,
       evalAfter: currentEval,
       isPlayedMoveBest: isBest,
+      isForced,
+      isCheckmate: m.isCheckmate,
       plyNumber: m.ply,
       isBookMove: false,
       bookName: null,
@@ -171,10 +176,10 @@ export async function analyzePgnGame(
     const winChanceBefore = getPlayerWinChance(previousEval, m.color);
     const winChanceAfter = getPlayerWinChance(currentEval, m.color);
     const acc = calculateMoveAccuracy(classification.winChanceDrop);
-    if (m.color === 'w') {
+    if (m.color === 'w' && !isForced) {
       whiteAccSum += acc;
       whiteCount++;
-    } else {
+    } else if (!isForced) {
       blackAccSum += acc;
       blackCount++;
     }
@@ -191,6 +196,7 @@ export async function analyzePgnGame(
       captured: m.captured,
       isCheck: m.isCheck,
       isCheckmate: m.isCheckmate,
+      isForced,
       fenBefore: m.fenBefore,
       fenAfter: m.fenAfter,
       evalBefore: previousEval,
@@ -209,13 +215,15 @@ export async function analyzePgnGame(
   // Ehrliche Genauigkeit: wurde eine Farbe nicht bewertet (leere Partie),
   // bleibt der Wert 0 — kein erfundener 80%-Wert. (Praxis: kommt bei gültigen
   // Partien nicht vor, da immer beide Farben ziehen.)
-  const accuracyWhite = whiteCount > 0 ? Math.round((whiteAccSum / whiteCount) * 10) / 10 : 0;
-  const accuracyBlack = blackCount > 0 ? Math.round((blackAccSum / blackCount) * 10) / 10 : 0;
+  const accuracyWhite = whiteCount > 0 ? Math.round((whiteAccSum / whiteCount) * 10) / 10 : analyzedMoves.some(move => move.color === 'w') ? 100 : 0;
+  const accuracyBlack = blackCount > 0 ? Math.round((blackAccSum / blackCount) * 10) / 10 : analyzedMoves.some(move => move.color === 'b') ? 100 : 0;
 
   const completeGame: GameAnalysis = {
     ...metadata,
     pgn: sourcePgn,
     analysisVersion: ANALYSIS_VERSION,
+    forcedMoveVersion: FORCED_MOVE_VERSION,
+    moveClassificationVersion: MOVE_CLASSIFICATION_VERSION,
     accuracyWhite,
     accuracyBlack,
     summaryWhite,
@@ -228,6 +236,11 @@ export async function analyzePgnGame(
     return annotateMissedOpportunities(await scanBrilliantMoves(completeGame, electronAPI.engine, depth, shouldCancel));
   } catch (error) {
     if (error instanceof BrilliantScanCancelledError) throw new AnalysisCancelledError();
+    if (error instanceof BrilliantEngineUnavailableError) {
+      // Optional highlight verification must not discard the completed game.
+      return annotateMissedOpportunities({ ...completeGame,
+        brilliantScan: { version: BRILLIANT_VERSION, depth: Math.max(14, depth), complete: false } });
+    }
     throw error;
   }
 }

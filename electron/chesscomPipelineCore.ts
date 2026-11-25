@@ -6,6 +6,7 @@ import type { ChessComGameSummary } from './chesscom';
 export type PipelineJobStatus = 'queued' | 'analyzing' | 'saved' | 'failed' | 'cancelled';
 
 export interface PipelineJobGame {
+  playedAt?: string;
   /** Eindeutige Quell-ID (uuid/url/Fallback) — Dedup VOR der teuren Analyse. */
   sourceId: string;
   pgn: string;
@@ -117,7 +118,9 @@ export function isSupportedGame(summary: ChessComGameSummary): boolean {
  */
 export function withinDiscoveryWindow(summary: ChessComGameSummary, nowMs: number, daysWindow: number): boolean {
   if (!summary.endTime) return false; // isSupportedGame filtert das bereits — defensiv
-  return nowMs - summary.endTime <= (daysWindow + 1) * 86_400_000;
+  // Chess.com API liefert end_time in Unix-Sekunden (< 1e12), Test-/Alt-Inputs teils in ms.
+  const endTimeMs = summary.endTime < 1e12 ? summary.endTime * 1000 : summary.endTime;
+  return nowMs - endTimeMs <= (daysWindow + 1) * 86_400_000;
 }
 
 /**

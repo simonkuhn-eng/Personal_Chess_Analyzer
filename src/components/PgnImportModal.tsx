@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { analyzePgnGame, AnalysisCancelledError } from '../utils/analyzeGame';
 import { parsePgnMetadata } from '../utils/pgn';
+import { isReliableGame } from '../utils/evaluationReliability';
 import { GameAnalysis } from '../types/chess';
 import { ChessComGameSummary } from '../types/electron';
 import { X, Play, FileText, Loader2, CloudDownload, Ban } from 'lucide-react';
@@ -12,6 +13,7 @@ interface PgnImportModalProps {
   defaultPlayerName: string;
   defaultDepth?: number;
   initialPgn?: string;
+  onOpenExistingGame?: (id: string) => Promise<void> | void;
 }
 
 // Fenster für den Chess.com-Schnellimport: letzte 30 Tage
@@ -23,11 +25,12 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
   defaultPlayerName,
   defaultDepth = 14,
   initialPgn,
+  onOpenExistingGame,
 }) => {
   // T21: Escape schließt den Dialog (gleiches Verhalten wie der X-Button)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') { cancelRef.current = true; onClose(); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -42,6 +45,7 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
   const [batch, setBatch] = useState<{ current: number; total: number } | null>(null);
   const [cancelRequested, setCancelRequested] = useState(false);
   const cancelRef = useRef(false);
+  useEffect(() => { cancelRef.current = false; return () => { cancelRef.current = true; }; }, []);
 
   const requestCancel = () => {
     cancelRef.current = true;
@@ -75,7 +79,7 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
       setIsAnalyzing(false);
       // R11: Save-Erfolg abwarten — bei Save-Fehler zeigt der Dialog den
       // Fehler sichtbar (catch), der Dialog bleibt offen (erneuter Save möglich).
-      await onAnalysisComplete(game, true);
+      if (!cancelRef.current) await onAnalysisComplete(game, true);
     } catch (err: unknown) {
       setIsAnalyzing(false);
       if (err instanceof AnalysisCancelledError) {
@@ -198,6 +202,7 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
             cancelled = true;
             break;
           }
+          if (fresh[i].endTime) analyzed.playedAt = new Date(fresh[i].endTime! * 1000).toISOString();
           await onAnalysisComplete(analyzed, false);
           saved++;
         } catch (err: unknown) {
@@ -229,21 +234,72 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
     }
   };
 
+  const handleLatestGame = async () => {
+    const api = window.electronAPI;
+    if (!api) { setErrorMsg('Chess.com-Import ist nur in der Desktop-App verfügbar.'); return; }
+    setErrorMsg(null);
+    setStatusMsg(null);
+    resetCancel();
+    setBatch(null);
+    setProgress({ current: 0, total: 0 });
+    setIsFetching(true);
+    try {
+      const latest = await api.chesscom.fetchLatestGame(defaultPlayerName);
+      if (cancelRef.current) return;
+      if (!latest) { setStatusMsg('Keine abgeschlossene Standardpartie auf Chess.com gefunden.'); return; }
+      const pgn = latest.timeClass ? `[TimeClass "${latest.timeClass}"]\n${latest.pgn}` : latest.pgn;
+      setPgnText(pgn);
+      const existing = await api.db.getGame(parsePgnMetadata(pgn).id);
+      if (cancelRef.current) return;
+      if (existing && isReliableGame(existing) && onOpenExistingGame) {
+        await onOpenExistingGame(existing.id);
+        if (!cancelRef.current) onClose();
+        return;
+      }
+      setIsFetching(false);
+      setIsAnalyzing(true);
+      const game = await analyzePgnGame(pgn, depth, (current, total) => setProgress({ current, total }), () => cancelRef.current);
+      if (cancelRef.current) return;
+      if (latest.endTime) game.playedAt = new Date(latest.endTime * 1000).toISOString();
+      await onAnalysisComplete(game, true);
+    } catch (error) {
+      if (error instanceof AnalysisCancelledError) setStatusMsg('Analyse abgebrochen.');
+      else if (!cancelRef.current) setErrorMsg(error instanceof Error ? error.message : 'Die letzte Partie konnte nicht geladen werden.');
+    } finally {
+      setIsFetching(false);
+      setIsAnalyzing(false);
+    }
+  };
+
   return (
     <div className="modal-backdrop">
-      <div role="dialog" aria-modal="true" aria-label="PGN importieren" className="modal-content" style={{ maxWidth: '620px' }}>
+      <div role="dialog" aria-modal="true" aria-label={initialPgn ? 'PGN erneut analysieren' : 'Partien laden'} className="modal-content" style={{ maxWidth: '620px' }}>
         {/* Header */}
         <div className="modal-header">
           <h2 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <FileText size={20} color="#81b64c" />
-            <span>PGN analysieren</span>
+            <span>{initialPgn ? 'PGN erneut analysieren' : 'Partien laden'}</span>
           </h2>
           {!isAnalyzing && !isFetching && (
-            <button className="btn-icon" onClick={onClose}>
+            <button className="btn-icon" onClick={() => { cancelRef.current = true; onClose(); }}>
               <X size={18} />
             </button>
           )}
         </div>
+
+        {!initialPgn && <section style={{ border: '1px solid #2e2b24', borderRadius: 8, padding: 12, marginBottom: 16 }}>
+          <p style={{ fontSize: '0.85rem', color: '#a8a6a0', marginBottom: 10 }}>Von Chess.com laden · {defaultPlayerName}</p>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="btn-secondary" disabled={isAnalyzing || isFetching || !defaultPlayerName.trim()} onClick={handleLatestGame}
+              title="Öffnet genau deine zuletzt abgeschlossene Standardpartie. Bereits vorhandene Analysen werden direkt geöffnet.">
+              <CloudDownload size={16} /> Nur letzte Partie laden
+            </button>
+            <button type="button" className="btn-secondary btn-sm" disabled={isAnalyzing || isFetching || !defaultPlayerName.trim()} onClick={handleChessComImport}>
+              {isFetching ? <Loader2 size={14} className="spin" /> : <CloudDownload size={14} />}
+              {isFetching ? 'Lade …' : 'Neue Partien (30 Tage)'}
+            </button>
+          </div>
+        </section>}
 
         {/* Text Area */}
         <div style={{ marginBottom: '14px' }}>
@@ -277,7 +333,7 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
             <select
               value={depth}
               onChange={(e) => setDepth(Number(e.target.value))}
-              disabled={isAnalyzing}
+              disabled={isAnalyzing || isFetching}
             >
               <option value={12}>Schnell (Tiefe 12)</option>
               <option value={14}>Ausgewogen (Tiefe 14 - Empfohlen)</option>
@@ -285,15 +341,6 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
             </select>
           </div>
 
-          <button
-            type="button"
-            className="btn-secondary btn-sm"
-            disabled={isAnalyzing || isFetching}
-            onClick={handleChessComImport}
-          >
-            {isFetching ? <Loader2 size={14} className="spin" /> : <CloudDownload size={14} />}
-            {isFetching ? 'Lade...' : `Chess.com-Partien laden (${defaultPlayerName})`}
-          </button>
         </div>
 
         {statusMsg && (

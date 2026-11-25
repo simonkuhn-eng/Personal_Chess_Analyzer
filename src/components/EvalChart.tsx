@@ -1,33 +1,34 @@
 import React from 'react';
 import { MoveAnalysis } from '../types/chess';
-import { formatEval } from '../utils/analysis';
+import { formatEval, moveCategory } from '../utils/analysis';
 
 interface EvalChartProps {
   moves: MoveAnalysis[];
   currentPly: number;
   onSelectPly: (ply: number) => void;
+  compact?: boolean;
 }
 
-export const EvalChart: React.FC<EvalChartProps> = ({ moves, currentPly, onSelectPly }) => {
+export const EvalChart: React.FC<EvalChartProps> = ({ moves, currentPly, onSelectPly, compact = false }) => {
   if (!moves || moves.length === 0) {
     return null;
   }
 
   const width = 430;
-  const height = 90;
-  const padding = 6;
+  const height = compact ? 42 : 90;
+  const padding = compact ? 4 : 6;
   const midY = height / 2;
 
-  // Map each move's eval into a y-coordinate: clamp between -800 and +800 cp
+  // Map each move's eval onto a non-linear Y curve so realistic +0.5..+2.5 swings stay expressive while mates reach the bounds
   const getCoordinates = (index: number, scoreCp: number, mate?: number) => {
     const x = padding + (index / (moves.length - 1 || 1)) * (width - 2 * padding);
-    let effectiveCp = scoreCp;
+    let norm: number;
     if (mate !== undefined && mate !== 0) {
-      effectiveCp = mate > 0 ? 800 : -800;
+      norm = Math.sign(mate);
+    } else {
+      norm = Math.tanh(scoreCp / 350);
     }
-    const clampedCp = Math.max(-800, Math.min(800, effectiveCp));
-    // +800 is at top (padding), -800 is at bottom (height - padding)
-    const y = midY - (clampedCp / 800) * (midY - padding);
+    const y = midY - norm * (midY - padding);
     return { x, y };
   };
 
@@ -51,8 +52,16 @@ export const EvalChart: React.FC<EvalChartProps> = ({ moves, currentPly, onSelec
       : null;
 
   return (
-    <div className="eval-chart-wrapper" style={{ padding: '8px 12px', background: '#1c1b18', borderRadius: '8px', border: '1px solid #2b2922' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px', fontSize: '0.72rem', color: '#a8a6a0', fontWeight: 600 }}>
+    <div
+      className={`eval-chart-wrapper ${compact ? 'compact' : ''}`}
+      style={{
+        padding: compact ? '3px 8px 4px' : '6px 10px',
+        background: '#1c1b18',
+        borderRadius: '8px',
+        border: '1px solid #2b2922',
+      }}
+    >
+      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: compact ? '2px' : '3px', fontSize: compact ? '0.67rem' : '0.72rem', lineHeight: 1.15, color: '#a8a6a0', fontWeight: 600 }}>
         <span>Vorteilsverlauf</span>
         {activeCoord && (
           <span style={{ color: '#ffffff' }}>
@@ -65,7 +74,15 @@ export const EvalChart: React.FC<EvalChartProps> = ({ moves, currentPly, onSelec
 
       <svg
         viewBox={`0 0 ${width} ${height}`}
-        style={{ width: '100%', height: '104px', display: 'block', cursor: 'pointer', overflow: 'visible' }}
+        style={{
+          width: '100%',
+          height: compact ? '38px' : '82px',
+          display: 'block',
+          cursor: 'pointer',
+          overflow: 'visible',
+          background: compact ? '#141310' : 'transparent',
+          borderRadius: compact ? '5px' : undefined,
+        }}
         onClick={(e) => {
           // T21: echte SVG-Transformation statt CSS-Pixel-Annahme — viewBox
           // (430×90) wird in der CSS-Box (height 104px, fluid width)
@@ -79,31 +96,27 @@ export const EvalChart: React.FC<EvalChartProps> = ({ moves, currentPly, onSelec
         }}
       >
         {/* Midline (Zero Advantage) */}
-        <line x1={padding} y1={midY} x2={width - padding} y2={midY} stroke="#3a372f" strokeDasharray="3 3" strokeWidth="1" />
+        <line x1={padding} y1={midY} x2={width - padding} y2={midY} stroke="#47443b" strokeDasharray="3 3" strokeWidth="1" />
 
         {/* Shaded Area under curve */}
-        <path d={areaPathD} fill="rgba(129, 182, 76, 0.18)" />
+        <path d={areaPathD} fill={compact ? 'rgba(129, 182, 76, 0.28)' : 'rgba(129, 182, 76, 0.18)'} />
 
         {/* Advantage Curve */}
-        <path d={pathD} fill="none" stroke="#81b64c" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d={pathD} fill="none" stroke="#81b64c" strokeWidth={compact ? '2.2' : '2'} strokeLinecap="round" strokeLinejoin="round" />
 
-        {/* Highlight key move dots (Blunder = Red, Mistake = Orange, Brilliant = Cyan) */}
+        {/* Use the same exclusive categories as the review and training filters. */}
         {moves.map((m, idx) => {
-          if (m.quality === 'blunder' || m.quality === 'mistake' || m.quality === 'brilliant') {
+          const category = moveCategory(m);
+          if (['blunder', 'mistake', 'brilliant', 'miss'].includes(category)) {
             const coord = getCoordinates(idx, m.evalAfter.scoreCp, m.evalAfter.mate);
-            const color =
-              m.quality === 'blunder'
-                ? '#ca3431'
-                : m.quality === 'mistake'
-                ? '#e66800'
-                : '#1ba0a8';
             return (
               <circle
                 key={idx}
+                data-quality={category}
                 cx={coord.x}
                 cy={coord.y}
-                r={m.quality === 'blunder' ? 3.5 : 2.5}
-                fill={color}
+                r={category === 'blunder' ? 3.5 : 2.5}
+                fill={`var(--color-${category})`}
                 stroke="#1c1b18"
                 strokeWidth="1"
               />

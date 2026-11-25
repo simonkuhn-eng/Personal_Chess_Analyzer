@@ -59,13 +59,15 @@ export function withinLichessWindow(endedAt: number, nowMs: number, daysWindow: 
   return nowMs - endedAt <= (daysWindow + 1) * 86_400_000;
 }
 
-export async function fetchLichessGames(username: string, sinceMs: number, max: number): Promise<LichessGameSummary[]> {
+export async function fetchLichessGames(username: string, sinceMs: number, max?: number): Promise<LichessGameSummary[]> {
   const cleanName = username.trim();
   if (!cleanName) throw new Error('Kein Lichess-Benutzername angegeben.');
-  const cappedMax = Math.max(1, Math.min(200, Math.floor(max) || 100));
+  // Omit max to download the complete selected window (official API contract).
+  // https://github.com/lichess-org/api/blob/master/doc/specs/tags/games/api-games-user-username.yaml
+  const maxQuery = max === undefined ? '' : `&max=${Math.max(1, Math.floor(max) || 100)}`;
   const url =
     `https://lichess.org/api/games/user/${encodeURIComponent(cleanName)}` +
-    `?max=${cappedMax}&since=${Math.floor(sinceMs)}&pgnInJson=true&opening=false&clocks=false&evals=false`;
+    `?since=${Math.floor(sinceMs)}&until=${Date.now()}${maxQuery}&pgnInJson=true&opening=false&clocks=false&evals=false`;
 
   const response = await fetchJsonWithBackoff(url, 'application/x-ndjson');
 
@@ -88,7 +90,7 @@ export async function fetchLichessGames(username: string, sinceMs: number, max: 
     try {
       game = JSON.parse(trimmed) as LichessApiGame;
     } catch {
-      continue; // beschädigte Zeile überspringen — Rest der Liste bleibt nutzbar
+      throw new Error('Unvollständige Lichess-Antwort. Bitte Synchronisierung erneut starten; bisherige Partien bleiben erhalten.');
     }
     if (!game.id || !game.pgn) continue;
     summaries.push({

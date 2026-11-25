@@ -15,6 +15,7 @@ export interface SacrificeCandidate {
 }
 
 export class BrilliantScanCancelledError extends Error {}
+export class BrilliantEngineUnavailableError extends Error {}
 
 function material(board: Chess, color: 'w' | 'b'): number {
   return board.board().flat().reduce((sum, piece) => sum + (piece ? VALUES[piece.type] * (piece.color === color ? 1 : -1) : 0), 0);
@@ -24,39 +25,84 @@ function apply(board: Chess, uci: string) {
   return board.move({ from: uci.slice(0, 2) as Square, to: uci.slice(2, 4) as Square, promotion: uci[4] });
 }
 
-/** A legal capture of the moved non-pawn must cost >=2 net material points,
- * even after the best immediate recapture. Merely attacked/pinned pieces,
- * pawn gambits, promotions and equal exchanges are not sacrifice evidence.
- */
-export function sacrificeCandidates(fenBefore: string, playedUci: string): SacrificeCandidate[] {
+function rawSacrificeCandidates(board: Chess, playedUci: string): SacrificeCandidate[] {
+  const color = board.turn();
+  const beforeMaterial = material(board, color);
+  const played = apply(board, playedUci);
+  if (played.piece === 'p' || played.piece === 'k' || board.isGameOver()) return [];
+  const result: SacrificeCandidate[] = [];
+  for (const capture of board.moves({ verbose: true })) {
+    if (!capture.captured || capture.to !== played.to) continue;
+    const accepted = new Chess(board.fen());
+    accepted.move(capture);
+    if (accepted.isGameOver()) continue;
+    let bestRecovery = material(accepted, color);
+    for (const reply of accepted.moves({ verbose: true })) {
+      if (!reply.captured || reply.to !== capture.to) continue;
+      accepted.move(reply);
+      bestRecovery = Math.max(bestRecovery, material(accepted, color));
+      accepted.undo();
+    }
+    const investment = beforeMaterial - bestRecovery;
+    if (investment < 2) continue;
+    result.push({
+      piece: played.piece, square: played.to,
+      acceptingMoveUci: capture.from + capture.to + (capture.promotion || ''),
+      acceptedFen: accepted.fen(), materialInvestment: investment,
+    });
+  }
+  return result;
+}
+
+function isOriginUnderLosingAttack(fenBefore: string, originSquare: Square, color: 'w' | 'b'): boolean {
   try {
-    const board = new Chess(fenBefore);
-    const color = board.turn();
-    const beforeMaterial = material(board, color);
-    const played = apply(board, playedUci);
-    if (played.piece === 'p' || played.piece === 'k' || board.isGameOver()) return [];
-    const result: SacrificeCandidate[] = [];
-    for (const capture of board.moves({ verbose: true })) {
-      if (!capture.captured || capture.to !== played.to) continue;
-      const accepted = new Chess(board.fen());
+    const parts = fenBefore.split(' ');
+    if (parts.length < 4) return false;
+    parts[1] = color === 'w' ? 'b' : 'w';
+    parts[3] = '-';
+    const oppBoard = new Chess(parts.join(' '));
+    const beforeMaterial = material(oppBoard, color);
+    for (const capture of oppBoard.moves({ verbose: true })) {
+      if (!capture.captured || capture.to !== originSquare) continue;
+      const accepted = new Chess(oppBoard.fen());
       accepted.move(capture);
-      if (accepted.isGameOver()) continue;
+      if (accepted.isGameOver()) return true;
       let bestRecovery = material(accepted, color);
       for (const reply of accepted.moves({ verbose: true })) {
-        if (!reply.captured || reply.to !== capture.to) continue;
+        if (!reply.captured || reply.to !== originSquare) continue;
         accepted.move(reply);
         bestRecovery = Math.max(bestRecovery, material(accepted, color));
         accepted.undo();
       }
-      const investment = beforeMaterial - bestRecovery;
-      if (investment < 2) continue;
-      result.push({
-        piece: played.piece, square: played.to,
-        acceptingMoveUci: capture.from + capture.to + (capture.promotion || ''),
-        acceptedFen: accepted.fen(), materialInvestment: investment,
-      });
+      if (beforeMaterial - bestRecovery >= 2) return true;
     }
-    return result;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/** A legal capture of the moved non-pawn must cost >=2 net material points,
+ * even after the best immediate recapture. Merely attacked/pinned pieces,
+ * pawn gambits, promotions, equal exchanges and trapped desperados (attacked
+ * on origin with no safe escape square) are not sacrifice evidence.
+ */
+export function sacrificeCandidates(fenBefore: string, playedUci: string): SacrificeCandidate[] {
+  try {
+    const candidates = rawSacrificeCandidates(new Chess(fenBefore), playedUci);
+    if (!candidates.length) return [];
+    const originSquare = playedUci.slice(0, 2) as Square;
+    const board = new Chess(fenBefore);
+    const color = board.turn();
+    if (isOriginUnderLosingAttack(fenBefore, originSquare, color)) {
+      const legalFromOrigin = board.moves({ verbose: true }).filter((move) => move.from === originSquare);
+      const hasSafeEscape = legalFromOrigin.some((move) => {
+        const uci = move.from + move.to + (move.promotion || '');
+        return rawSacrificeCandidates(new Chess(fenBefore), uci).length === 0;
+      });
+      if (!hasSafeEscape) return [];
+    }
+    return candidates;
   } catch {
     return [];
   }
@@ -74,7 +120,7 @@ function playerScore(result: Pick<EngineEvalResult, 'scoreCp' | 'mate'>, color: 
 }
 
 function plausible(move: MoveAnalysis): boolean {
-  return ['best', 'excellent', 'good', 'brilliant'].includes(move.quality) &&
+  return !move.isForced && ['best', 'excellent', 'good', 'brilliant'].includes(move.quality) &&
     move.evalBefore.status !== 'unavailable' && move.evalAfter.status !== 'unavailable' &&
     move.winChanceDrop <= 7 && playerScore(move.evalAfter, move.color) >= -50;
 }
@@ -119,11 +165,11 @@ export async function scanBrilliantMoves(
     const history = game.moves.slice(0, index).map(previous => previous.uci);
     const root = await engine.evaluateFenMultiPv(startFen, depth, 5, history, move.fenBefore);
     assertActive();
-    if (root.status === 'unavailable') throw new Error('Stockfish ist für die Prüfung nicht verfügbar.');
+    if (root.status === 'unavailable') throw new BrilliantEngineUnavailableError('Stockfish ist für die Prüfung nicht verfügbar.');
     if (!reliable(root, depth) || root.moves.length < Math.min(5, legalCount)) { complete = false; continue; }
     const played = root.moves.find(candidate => candidate.uci === move.uci);
     if (!played) continue;
-    const best = root.moves[0];
+    const best = root.moves.reduce((a, b) => playerScore(a, move.color) >= playerScore(b, move.color) ? a : b);
     const playedScore = playerScore(played, move.color);
     const bestScore = playerScore(best, move.color);
     if (playedScore < 0 || bestScore - playedScore > 50 ||
@@ -145,7 +191,7 @@ export async function scanBrilliantMoves(
       const acceptedEval = terminalEval(acceptedBoard) ?? await engine.evaluateFen(startFen, depth,
         [...history, move.uci, sacrifice.acceptingMoveUci], sacrifice.acceptedFen);
       assertActive();
-      if (acceptedEval.status === 'unavailable') throw new Error('Stockfish ist für die Prüfung nicht verfügbar.');
+      if (acceptedEval.status === 'unavailable') throw new BrilliantEngineUnavailableError('Stockfish ist für die Prüfung nicht verfügbar.');
       if (!reliable(acceptedEval, depth)) { complete = false; allAcceptedLinesSafe = false; break; }
       if (playerScore(acceptedEval, move.color) < 0) { allAcceptedLinesSafe = false; break; }
       proof ??= {
@@ -163,15 +209,15 @@ export async function scanBrilliantMoves(
     if (!proof) {
       if (move.quality !== 'brilliant' || !move.brilliantEvidence) return move;
       const original = classifyMove({ color: move.color, evalBefore: move.evalBefore, evalAfter: move.evalAfter,
-        isPlayedMoveBest: move.evalBefore.bestMoveUci === move.uci });
+        isPlayedMoveBest: move.evalBefore.bestMoveUci === move.uci, isForced: move.isForced, isCheckmate: move.isCheckmate });
       return { ...move, quality: original.quality, comment: original.comment, brilliantEvidence: undefined };
     }
-    return { ...move, quality: 'brilliant' as const, brilliantEvidence: proof,
+    return { ...move, quality: 'brilliant' as const, brilliantEvidence: proof, missedOpportunity: undefined,
       comment: `Brillant: sehr gutes Figurenopfer. Auch nach Annahme des Opfers bestätigt die Engine ausreichende Kompensation (Tiefe ${depth}).` };
   });
   const summaryWhite = { ...game.summaryWhite };
   const summaryBlack = { ...game.summaryBlack };
   for (const summary of [summaryWhite, summaryBlack]) for (const quality of Object.keys(summary) as Array<keyof typeof summary>) summary[quality] = 0;
   for (const move of moves) (move.color === 'w' ? summaryWhite : summaryBlack)[move.quality]++;
-  return { ...game, moves, summaryWhite, summaryBlack, brilliantScan: { version: BRILLIANT_VERSION, depth, complete } };
+  return { ...game, moves, summaryWhite, summaryBlack, missedOpportunityVersion: undefined, brilliantScan: { version: BRILLIANT_VERSION, depth, complete } };
 }

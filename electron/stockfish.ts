@@ -4,6 +4,7 @@ import fs from 'fs';
 import { app } from 'electron';
 import { Chess } from 'chess.js';
 import { LineAssembler, isValidFen } from './uci';
+import type { EngineSearchOptions } from '../src/types/chess';
 
 export interface EvalOptions {
   depth?: number;
@@ -63,6 +64,7 @@ interface EngineSession {
 }
 
 interface ActiveSearch {
+  requestId?: string;
   requestedDepth: number;
   multiPv: number;
   isWhiteToMove: boolean;
@@ -95,6 +97,15 @@ function normalizeBestMove(token: string): string {
   return token;
 }
 
+function normalizeSearchOptions(rawOptions?: EngineSearchOptions): EngineSearchOptions | undefined {
+  return rawOptions && typeof rawOptions === 'object' ? {
+    requestId: typeof rawOptions.requestId === 'string' && /^(why|review|ai)-[a-zA-Z0-9-]{1,100}$/.test(rawOptions.requestId) ? rawOptions.requestId : undefined,
+    maxTimeMs: rawOptions.maxTimeMs === undefined ? undefined : clampInt(rawOptions.maxTimeMs, 100, 10000, 2500),
+    deadlineAt: typeof rawOptions.deadlineAt === 'number' && Number.isFinite(rawOptions.deadlineAt) ? Math.min(rawOptions.deadlineAt, Date.now() + 60000) : undefined,
+    searchMoves: Array.isArray(rawOptions.searchMoves) ? rawOptions.searchMoves.filter(uci => typeof uci === 'string' && /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(uci)).slice(0, 16) : undefined,
+  } : undefined;
+}
+
 export class StockfishEngine {
   private currentPath: string = '';
   private engineName: string = 'Stockfish';
@@ -108,6 +119,7 @@ export class StockfishEngine {
   /** Serialisiert alle UCI-Suchen: nie zwei `go depth` mit gemischten info-Zeilen. */
   private queue: Promise<unknown> = Promise.resolve();
   private disposed = false;
+  private cancelledRequests = new Set<string>();
   /** Phase 6: UCI-Optionen (Threads/Hash) — angewandt vor der nächsten Suche. */
   private desiredThreads = 1;
   private desiredHashMb = 64;
@@ -454,11 +466,11 @@ export class StockfishEngine {
   }
 
   /** Inaktivitäts- ODER harte Gesamtlaufzeit überschritten: kontrolliert stoppen. */
-  private handleSearchTimeout(session: EngineSession, search: ActiveSearch): void {
+  private handleSearchTimeout(session: EngineSession, search: ActiveSearch, cancelled = false): void {
     if (search.settled) return;
     if (search.stopRequested) return;
     search.stopRequested = true;
-    console.warn('[Stockfish] Suche reagiert nicht — stop angefordert.');
+    if (!cancelled) console.warn('[Stockfish] Suche reagiert nicht — stop angefordert.');
     try {
       session.proc.stdin?.write('stop\n');
     } catch (e) {
@@ -570,21 +582,30 @@ export class StockfishEngine {
   // Öffentliche Such-API (Queue-serialisiert)
   // -------------------------------------------------------------------------
 
-  async evaluateFen(fen: string, depth: number = 14, historyUci?: string[], currentFen?: string): Promise<EngineResult> {
-    const task = () => this.evaluateInternal(fen, depth, historyUci, 1, currentFen);
+  cancelRequest(requestId: string): void {
+    this.cancelledRequests.add(requestId);
+    if (this.cancelledRequests.size > 300) this.cancelledRequests.delete(this.cancelledRequests.values().next().value!);
+    const session = this.session;
+    if (session?.search?.requestId === requestId) this.handleSearchTimeout(session, session.search, true);
+  }
+
+  async evaluateFen(fen: string, depth: number = 14, historyUci?: string[], currentFen?: string, rawOptions?: EngineSearchOptions): Promise<EngineResult> {
+    const options = normalizeSearchOptions(rawOptions);
+    const task = () => this.evaluateInternal(fen, depth, historyUci, 1, currentFen, options);
     const result = this.queue.then(task, task);
     this.queue = result.catch(() => undefined);
     return result;
   }
 
-  async evaluateFenMultiPv(fen: string, depth: number = 14, multiPv: number = 3, historyUci?: string[], currentFen?: string): Promise<MultiPvResult> {
-    const task = () => this.evaluateInternal(fen, depth, historyUci, multiPv, currentFen);
+  async evaluateFenMultiPv(fen: string, depth: number = 14, multiPv: number = 3, historyUci?: string[], currentFen?: string, rawOptions?: EngineSearchOptions): Promise<MultiPvResult> {
+    const options = normalizeSearchOptions(rawOptions);
+    const task = () => this.evaluateInternal(fen, depth, historyUci, multiPv, currentFen, options);
     const result = this.queue.then(task, task);
     this.queue = result.catch(() => undefined);
     return result;
   }
 
-  private async evaluateInternal(fen: string, depth: number, historyUci: string[] | undefined, multiPv: number, currentFen?: string): Promise<MultiPvResult> {
+  private async evaluateInternal(fen: string, depth: number, historyUci: string[] | undefined, multiPv: number, currentFen?: string, options?: EngineSearchOptions): Promise<MultiPvResult> {
     const unavailable = (): MultiPvResult => ({
       scoreCp: 0,
       bestMoveUci: '',
@@ -597,25 +618,40 @@ export class StockfishEngine {
     });
 
     if (this.disposed) return unavailable();
+    const stopped = () => !!(options?.requestId && this.cancelledRequests.has(options.requestId)) || !!(options?.deadlineAt && Date.now() >= options.deadlineAt);
+    if (stopped()) return unavailable();
     if (!isValidFen(fen)) return unavailable();
     const validHistory = Array.isArray(historyUci)
       ? historyUci.filter((u) => typeof u === 'string' && /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(u)).slice(0, 1024)
       : [];
 
+    if (options) {
+      try {
+        if (validHistory.length !== (historyUci?.length || 0)) return unavailable();
+        const board = new Chess(fen);
+        for (const uci of validHistory) board.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
+        if (currentFen && board.fen() !== currentFen) return unavailable();
+        if (options.searchMoves) {
+          const legal = new Set(board.moves({ verbose: true }).map(move => move.from + move.to + (move.promotion || '')));
+          if (!options.searchMoves.length || options.searchMoves.some(uci => !legal.has(uci))) return unavailable();
+        }
+      } catch { return unavailable(); }
+    }
+
     if (!this.isInstalled()) return unavailable();
 
     const ready = await this.ensureReady();
     const session = this.session;
-    if (!ready || !session || session.proc.exitCode !== null || !session.ready) {
+    if (!ready || !session || session.proc.exitCode !== null || !session.ready || stopped()) {
       return unavailable();
     }
 
     const requestedDepth = clampInt(depth, 1, MAX_DEPTH, 14);
     const clampedMultiPv = clampInt(multiPv, 1, MAX_MULTIPV, 3);
-    return this.runSearch(session, fen, requestedDepth, clampedMultiPv, validHistory, currentFen);
+    return this.runSearch(session, fen, requestedDepth, clampedMultiPv, validHistory, currentFen, options);
   }
 
-  private runSearch(session: EngineSession, fen: string, requestedDepth: number, multiPv: number, historyUci: string[], currentFen?: string): Promise<MultiPvResult> {
+  private runSearch(session: EngineSession, fen: string, requestedDepth: number, multiPv: number, historyUci: string[], currentFen?: string, options?: EngineSearchOptions): Promise<MultiPvResult> {
     return new Promise<MultiPvResult>((resolve) => {
       if (this.disposed || session.proc.exitCode !== null || !session.ready) {
         resolve({
@@ -632,6 +668,7 @@ export class StockfishEngine {
       }
 
       const search: ActiveSearch = {
+        requestId: options?.requestId,
         requestedDepth,
         multiPv,
         // R01-Nachtrag: POV/Richtung muss aus der ERREICHTEN Suchstellung
@@ -659,7 +696,8 @@ export class StockfishEngine {
       };
 
       search.inactivityTimer = setTimeout(() => this.handleSearchTimeout(session, search), OUTPUT_TIMEOUT_MS);
-      search.hardTimer = setTimeout(() => this.handleSearchTimeout(session, search), SEARCH_HARD_LIMIT_MS);
+      const deadlineBudget = options?.deadlineAt ? Math.max(1, options.deadlineAt - Date.now()) : SEARCH_HARD_LIMIT_MS;
+      search.hardTimer = setTimeout(() => this.handleSearchTimeout(session, search), Math.min(SEARCH_HARD_LIMIT_MS, deadlineBudget, options?.maxTimeMs ? options.maxTimeMs + 1500 : SEARCH_HARD_LIMIT_MS));
 
       session.search = search;
 
@@ -671,7 +709,9 @@ export class StockfishEngine {
         session.proc.stdin?.write(`setoption name Threads value ${this.desiredThreads}\n`);
         session.proc.stdin?.write(`setoption name Hash value ${this.desiredHashMb}\n`);
         session.proc.stdin?.write(`position fen ${fen}${movesSuffix}\n`);
-        session.proc.stdin?.write(`go depth ${requestedDepth}\n`);
+        const budget = options?.maxTimeMs ? ` movetime ${options.maxTimeMs}` : '';
+        const restricted = options?.searchMoves ? ` searchmoves ${options.searchMoves.join(' ')}` : '';
+        session.proc.stdin?.write(`go depth ${requestedDepth}${budget}${restricted}\n`);
       } catch {
         this.settleSearch(session, search, 'unavailable');
       }

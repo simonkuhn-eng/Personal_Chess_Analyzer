@@ -61,7 +61,7 @@ export async function createJob(username: string, daysWindow: number): Promise<{
       const id = sourceIdOf(summary);
       if (knownAtStart.has(id)) continue; // eindeutige Quell-ID VOR der teuren Analyse
       knownAtStart.add(id);
-      discovered.push({ sourceId: id, pgn: summary.pgn });
+      discovered.push({ sourceId: id, pgn: summary.pgn, playedAt: summary.endTime ? new Date(summary.endTime * 1000).toISOString() : undefined });
     }
   }
 

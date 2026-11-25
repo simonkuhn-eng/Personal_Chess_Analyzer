@@ -33,3 +33,21 @@ desktop.ini
 *.sqlite
 *.sqlite3
 scripts/eco-cache/
+
+# Android Build, Cache, lokale SDK-Pfade & persönlicher Initial-Seed
+android-app/seed/
+**/mobile-initial-seed.bin
+android-app/android/.gradle/
+android-app/android/build/
+android-app/android/app/build/
+android-app/android/app/src/main/assets/public/
+android-app/android/local.properties
+**/.idea/
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Interne Audit- & Arbeitsberichte
+REPORT.md
+audit/2026-10-21-product/

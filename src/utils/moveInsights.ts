@@ -6,7 +6,9 @@
  * und im Renderer.
  */
 import { Chess, type Move, type Square } from 'chess.js';
-import type { MissedIdea } from '../types/chess';
+import type { MissedIdea, MoveAnalysis } from '../types/chess';
+import { playerNames } from './profile';
+import { lineEvidence, MATERIAL_VALUES } from './lineEvidence';
 
 export const MISSED_IDEA_LABELS: Record<MissedIdea, string> = {
   mate: 'Matt übersehen',
@@ -48,17 +50,18 @@ export interface MissedIdeaResult {
 export function resolvePlayerColor(
   white: string | undefined,
   black: string | undefined,
-  target: string
+  target: string,
+  site?: string,
 ): 'w' | 'b' | null {
   const normalize = (value: string | undefined) =>
     (value || '').trim().toLowerCase().replace(/\s+/g, ' ');
-  const t = normalize(target);
-  if (!t) return null;
+  const targets = playerNames(target, site);
+  if (!targets.length) return null;
   const w = normalize(white);
   const b = normalize(black);
-  if (w === t && b === t) return 'w'; // degenerierter Fall — konsistent Weiß
-  if (w === t) return 'w';
-  if (b === t) return 'b';
+  if (targets.includes(w) && targets.includes(b)) return null;
+  if (targets.includes(w)) return 'w';
+  if (targets.includes(b)) return 'b';
   return null;
 }
 
@@ -97,31 +100,22 @@ export function isEndgamePosition(fen: string): boolean {
 export function findEvidencedLostPiece(
   fenAfter: string,
   replyPv: string[] | undefined,
-  userColor: 'w' | 'b'
+  userColor: 'w' | 'b',
+  playedMove?: Pick<MoveAnalysis, 'fenBefore' | 'uci'>,
 ): string | null {
-  if (!replyPv || replyPv.length === 0) return null;
-  let chess: Chess;
-  try {
-    chess = new Chess(fenAfter);
-  } catch {
-    return null;
+  if (!replyPv?.length) return null;
+  const evidence = playedMove
+    ? lineEvidence(playedMove.fenBefore, [playedMove.uci, ...replyPv.slice(0, 12)], userColor)
+    : lineEvidence(fenAfter, replyPv.slice(0, 12), userColor);
+  if (!evidence?.settled || evidence.gain >= -0.5) return null;
+  const lost = evidence.captures.filter(move => move.color !== userColor && move.captured);
+  const won = evidence.captures.filter(move => move.color === userColor && move.captured);
+  const remaining = lost.map(move => move.captured!);
+  for (const move of won) {
+    const index = remaining.indexOf(move.captured!);
+    if (index >= 0) remaining.splice(index, 1);
   }
-  for (const uci of replyPv.slice(0, 6)) {
-    if (!uci || uci.length < 4) break;
-    let move: Move | null = null;
-    try {
-      move = chess.move({
-        from: uci.slice(0, 2) as Square,
-        to: uci.slice(2, 4) as Square,
-        promotion: uci.slice(4, 5) || undefined,
-      });
-    } catch {
-      break;
-    }
-    if (!move) break;
-    if (move.captured && move.color !== userColor) return move.captured.toLowerCase();
-  }
-  return null;
+  return remaining.sort((a, b) => MATERIAL_VALUES[b] - MATERIAL_VALUES[a])[0] ?? null;
 }
 
 /**
@@ -158,25 +152,27 @@ export function classifyMissedIdea(
     if (applyUci(mateClone, bestUci)) {
       for (const uci of pvMoves) {
         if (!applyUci(mateClone, uci)) break;
-        if (mateClone.isCheckmate()) return { idea: 'mate', bestSan: best.san };
+        if (mateClone.isCheckmate()) {
+          if (mateClone.turn() !== best.color) return { idea: 'mate', bestSan: best.san };
+          return { idea: 'quiet', bestSan: best.san };
+        }
       }
     }
   }
 
   // 2) Besserer Schlagzug: schlägt der Bestzug mehr Material als der gespielte Zug
-  if (best.captured && (!playedCaptured || PIECE_VALUES[best.captured] > PIECE_VALUES[playedCaptured])) {
+  const gain = lineEvidence(fenBefore, bestPv?.length ? (bestPv[0] === bestUci ? bestPv : [bestUci, ...bestPv]) : [bestUci], best.color);
+  if (best.captured && gain?.settled && gain.gain > (playedCaptured ? PIECE_VALUES[playedCaptured] ?? 0 : 0)) {
     return { idea: 'capture', bestSan: best.san };
   }
 
-  // 3) Gabel/Doppelangriff (T14: mit Gewinnbeleg): der gezogene Stein greift
-  //    >=2 wertvolle feindliche Steine an (oder 1 wertvollen Stein + Schach).
-  //    Der Materialgewinn gilt als belegt, wenn mindestens ein angegriffenes
-  //    Ziel UNGEDECKT ist; sonst bleibt es eine geometrische Beobachtung und
-  //    wird als heuristisch markiert (UI hängt "(heuristisch)" an).
+  // 3) Gabel/Doppelangriff: der gezogene Stein greift >=2 wertvolle feindliche
+  //    Steine an (oder 1 wertvollen Stein + Schach). Rein geometrische Erkennung
+  //    ohne belegten Materialgewinn, daher immer als heuristisch markiert
+  //    (UI hängt "(heuristisch)" an).
   const us = best.color;
   const enemy: 'w' | 'b' = us === 'w' ? 'b' : 'w';
   let valuableTargets = 0;
-  let undefendedTargets = 0;
   const board = clone.board();
   for (let r = 0; r < 8; r++) {
     for (let f = 0; f < 8; f++) {
@@ -186,12 +182,11 @@ export function classifyMissedIdea(
       const square = 'abcdefgh'[f] + (8 - r);
       if (clone.attackers(square as Square, us).includes(best.to)) {
         valuableTargets++;
-        if (clone.attackers(square as Square, enemy).length === 0) undefendedTargets++;
       }
     }
   }
   if (valuableTargets >= 2 || (valuableTargets >= 1 && clone.isCheck())) {
-    return { idea: 'fork', bestSan: best.san, heuristic: undefendedTargets === 0 };
+    return { idea: 'fork', bestSan: best.san, heuristic: true };
   }
 
   // 4) Schach (ohne Matt, ohne Materialgewinn)
@@ -242,7 +237,6 @@ export function classifyMatePattern(fenBefore: string, matingMoveUci: string): M
   if (kingFile < 0) return null;
 
   // Ersticktes Matt: alle 8 Nachbarfelder besetzt (davon keine feindlichen)
-  const neighbors: Array<{ sq: (typeof board)[0][0] | null }> = [];
   let allNeighborsOwnOrOff = true;
   let allOccupied = true;
   for (let df = -1; df <= 1; df++) {
@@ -252,7 +246,6 @@ export function classifyMatePattern(fenBefore: string, matingMoveUci: string): M
       const r = kingRank + dr;
       if (f < 0 || f > 7 || r < 1 || r > 8) continue;
       const sq = board[8 - r][f];
-      neighbors.push({ sq });
       if (!sq) {
         allOccupied = false;
         allNeighborsOwnOrOff = false;
@@ -284,4 +277,11 @@ export function classifyMatePattern(fenBefore: string, matingMoveUci: string): M
   }
 
   return 'net';
+}
+
+/** Shared tag semantics for diagnostics and training filters. */
+export function moveIdea(move: MoveAnalysis): MissedIdeaResult | null {
+  if (move.missedOpportunity) return { idea: move.missedOpportunity.kind === 'mate' ? 'mate' : 'capture', bestSan: move.missedOpportunity.bestSan };
+  const idea = classifyMissedIdea(move.fenBefore, move.evalBefore.bestMoveUci, move.captured, move.evalBefore.pv);
+  return idea?.idea === 'mate' || idea?.idea === 'capture' ? { ...idea, heuristic: true } : idea;
 }

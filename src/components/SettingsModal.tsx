@@ -1,7 +1,18 @@
 import React, { useEffect, useState } from 'react';
 import { AppSettings, ReviewScheduleConfig } from '../types/chess';
 import { loadReviews, recalculateDueAts, saveReviews, scheduleIntervalsMs } from '../utils/reviews';
-import { X, FolderOpen, FileCode, CheckCircle, AlertTriangle, Save, CloudDownload, HardDrive } from 'lucide-react';
+import { X, FolderOpen, FileCode, CheckCircle, AlertTriangle, Save, CloudDownload, HardDrive, User, Cpu, SlidersHorizontal } from 'lucide-react';
+import { snapshotLearningStorage, replaceLearningStorage } from '../utils/learningStorage';
+import { LanSyncPanel } from './LanSyncPanel';
+
+type SettingsSectionTab = 'profile' | 'engine' | 'training' | 'data';
+
+const SETTINGS_TABS: Array<{ id: SettingsSectionTab; label: string; Icon: React.ComponentType<{ size?: number }> }> = [
+  { id: 'profile', label: 'Profil & Sync', Icon: User },
+  { id: 'engine', label: 'Analyse & Engine', Icon: Cpu },
+  { id: 'training', label: 'Brett & Training', Icon: SlidersHorizontal },
+  { id: 'data', label: 'Daten & Backup', Icon: HardDrive },
+];
 
 interface SettingsModalProps {
   settings: AppSettings;
@@ -104,14 +115,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const formatIntervalMs = (ms: number): string =>
     ms < 24 * 60 * 60 * 1000 ? `${Math.round(ms / 60000)} min` : `${Math.round(ms / (24 * 60 * 60 * 1000))} d`;
   const [depth, setDepth] = useState(settings.engineDepth);
+  const [openingWindow, setOpeningWindow] = useState(settings.openingWindowMoves || 12);
   const [threads, setThreads] = useState(settings.engineThreads);
   const [hashMb, setHashMb] = useState(settings.engineHashMb);
   const [soundEnabled, setSoundEnabled] = useState(settings.soundEnabled);
   const [bestArrows, setBestArrows] = useState(settings.showBestMoveArrows);
   const [threatArrows, setThreatArrows] = useState(settings.showThreatArrows);
+  const [autoSyncOnStartup, setAutoSyncOnStartup] = useState(settings.autoSyncOnStartup);
+  const [autoAnalyzeNewGames, setAutoAnalyzeNewGames] = useState(settings.autoAnalyzeNewGames);
+  useEffect(() => {
+    setAutoSyncOnStartup(settings.autoSyncOnStartup);
+    setAutoAnalyzeNewGames(settings.autoAnalyzeNewGames);
+  }, [settings.autoSyncOnStartup, settings.autoAnalyzeNewGames]);
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [activeSection, setActiveSection] = useState<SettingsSectionTab>('profile');
   const [dataPath, setDataPath] = useState<string | null>(null);
 
   // T16: Pipeline-Status je Plattform — letzter erfolgreicher Sync
@@ -140,6 +159,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setSyncBusyBy(platform);
     setSyncMsgBy((s) => ({ ...s, [platform]: null }));
     try {
+      await onSave({ playerName: playerName.trim() || 'Mein Profil', chessComUsername: chessComUsername.trim(), lichessUsername: lichessUsername.trim() });
       if (platform === 'chesscom') {
         // T17: Profil-Check zuerst — 404 des Archivs ≠ „Nutzer existiert nicht“
         const profile = await api.chesscom.fetchUserProfile(username);
@@ -184,7 +204,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setRecalcBusy(true);
     setRecalcMsg(null);
     try {
-      const name = settings.playerName.trim() || 'PlayerA';
+      const name = settings.playerName;
       const store = loadReviews(name);
       const changed = recalculateDueAts(store, scheduleDraft, Date.now());
       if (!saveReviews(name, store)) {
@@ -199,8 +219,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   // Backup (Brief-Punkt 7): Kopie aller JSON-Datendateien in backups/<Zeitstempel>/
-  // im Datenordner. Läuft im Main-Prozess; localStorage-Fortschritte sind bewusst
-  // nicht Teil davon (der Hinweistext sagt das ehrlich).
+  // im Datenordner, einschliesslich Lernspeicher und portablem Restore-Paket.
   const handleBackup = async () => {
     if (backupBusy) return;
     setBackupBusy(true);
@@ -208,13 +227,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       const api = window.electronAPI;
       if (!api?.data.createBackup) throw new Error('Backup nicht verfügbar (Electron-API fehlt).');
-      const res = await api.data.createBackup();
+      const res = await api.data.createBackup(snapshotLearningStorage());
       setBackupMsg(`Backup erstellt: ${res.files} Datei(en) in ${res.path}`);
     } catch (err) {
       setBackupMsg(err instanceof Error ? err.message : 'Backup fehlgeschlagen.');
     } finally {
       setBackupBusy(false);
     }
+  };
+
+  const handleExport = async () => {
+    setBackupBusy(true); setBackupMsg(null);
+    try {
+      const path = await window.electronAPI?.data.exportData(snapshotLearningStorage());
+      if (path) setBackupMsg(`Vollständiges Backup exportiert: ${path}`);
+    } catch (error) { setBackupMsg(error instanceof Error ? error.message : 'Export fehlgeschlagen.'); }
+    finally { setBackupBusy(false); }
+  };
+
+  const handleRestore = async () => {
+    const api = window.electronAPI;
+    if (!api || backupBusy) return;
+    setBackupBusy(true); setBackupMsg(null);
+    let previous: Record<string, string> | undefined;
+    try {
+      const bundle = await api.data.inspectData();
+      if (!bundle) return;
+      if (!window.confirm(`Backup vom ${new Date(bundle.createdAt).toLocaleString('de-DE')}: ${bundle.games.length} Partien, Profil ${bundle.settings.playerName}, ${Object.keys(bundle.learningStorage).length} Lerneinträge.\n\nAktuelles Archiv, Einstellungen und Lernstände durch dieses Backup ersetzen? Eine Sicherung des aktuellen Zustands wird vorher erstellt.`)) return;
+      window.dispatchEvent(new Event('pca-pause-pipelines'));
+      await new Promise(resolve => window.setTimeout(resolve, 0));
+      previous = snapshotLearningStorage();
+      await api.data.createBackup(previous);
+      replaceLearningStorage(bundle.learningStorage);
+      await api.data.restoreData(bundle);
+      window.location.reload();
+    } catch (error) {
+      if (previous) { try { replaceLearningStorage(previous); } catch { /* Recoverable from the full safety backup. */ } }
+      setBackupMsg(error instanceof Error ? error.message : 'Wiederherstellung fehlgeschlagen.');
+    } finally { setBackupBusy(false); window.dispatchEvent(new Event('pca-resume-pipelines')); }
   };
 
   /**
@@ -228,16 +278,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setSaveError(null);
     try {
       await onSave({
-        playerName: playerName.trim() || 'PlayerA',
+        playerName: playerName.trim() || 'Mein Profil',
         chessComUsername: chessComUsername.trim(),
         lichessUsername: lichessUsername.trim(),
         trainingSchedule: scheduleDraft,
         engineDepth: depth,
+        openingWindowMoves: openingWindow,
         engineThreads: threads,
         engineHashMb: hashMb,
         soundEnabled,
         showBestMoveArrows: bestArrows,
         showThreatArrows: threatArrows,
+        autoSyncOnStartup,
+        autoAnalyzeNewGames,
       });
       setSavedSuccess(true);
       setTimeout(() => setSavedSuccess(false), 2000);
@@ -260,278 +313,345 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <div className="modal-backdrop">
-      <div role="dialog" aria-modal="true" aria-label="Einstellungen" className="modal-content" style={{ maxWidth: '600px' }}>
+      <div role="dialog" aria-modal="true" aria-label="Einstellungen" className="modal-content settings-modal">
         <div className="modal-header">
           <h2 className="modal-title">Einstellungen</h2>
-          <button className="btn-icon" onClick={onClose}>
+          <button className="btn-icon" onClick={onClose} aria-label="Schließen">
             <X size={18} />
           </button>
         </div>
 
-        {/* Phase 6: vertikales Scrollen bei 600 px Breite */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '22px', maxHeight: '64vh', overflowY: 'auto', paddingRight: '4px' }}>
-          {/* ─── Konten & Synchronisierung ─── */}
-          <Section title="Konten & Synchronisierung">
-            <div>
-              <label style={fieldLabelStyle}>Dein Spielername (lokales Profil)</label>
-              <input
-                type="text"
-                value={playerName}
-                onChange={(e) => setPlayerName(e.target.value)}
-                placeholder="PlayerA"
-                style={inputStyle}
-              />
-              <span style={hintStyle}>
-                Lokales Profil: unterscheidet deine Züge und Fehler-Cluster von Gegnern. Import und Statistiken
-                ordnen Partien über exakte Namensgleichheit zu — keine Teilstring-Matches.
-              </span>
-            </div>
-
-            {/* Phase 6: getrennte Plattform-Konten — keine Auto-Migration aus dem
-                Spielerprofil (Quelle nicht eindeutig ermittelbar, Brief-Punkt 3) */}
-            <AccountSyncBlock
-              platformLabel="chess.com"
-              username={chessComUsername}
-              onUsernameChange={setChessComUsername}
-              placeholder="z. B. hikaru"
-              lastSync={lastSyncBy.chesscom}
-              busy={syncBusyBy === 'chesscom'}
-              message={syncMsgBy.chesscom}
-              onSync={() => void handleSync('chesscom')}
-            />
-            <AccountSyncBlock
-              platformLabel="Lichess"
-              username={lichessUsername}
-              onUsernameChange={setLichessUsername}
-              placeholder="z. B. drnykterstein"
-              lastSync={lastSyncBy.lichess}
-              busy={syncBusyBy === 'lichess'}
-              message={syncMsgBy.lichess}
-              onSync={() => void handleSync('lichess')}
-            />
-          </Section>
-
-          {/* ─── Analyse ─── */}
-          <Section title="Analyse">
-            <div>
-              <label style={fieldLabelStyle}>Standard-Analysetiefe</label>
-              <select value={depth} onChange={(e) => setDepth(Number(e.target.value))} style={inputStyle}>
-                <option value={12}>Tiefe 12 (Sehr schnell)</option>
-                <option value={14}>Tiefe 14 (Ausgewogen & genau - Empfohlen)</option>
-                <option value={18}>Tiefe 18 (Tiefgründige Meister-Analyse)</option>
-              </select>
-              <span style={hintStyle}>
-                Kosten pro Stufe: Tiefe 12 ≈ wenige Sekunden pro Zug, Tiefe 14 ≈ rund doppelt so lang (Empfehlung für
-                Partieanalysen), Tiefe 18 ≈ deutlich mehr Rechenzeit — bei Hintergrund-Jobs entsprechend langsamer.
-                Die Tiefe wird beim Job-Start festgehalten; ein späterer Wechsel ändert laufende Jobs nicht.
-              </span>
-            </div>
-
-            <div style={{ display: 'flex', gap: '12px' }}>
-              <div style={{ flex: 1 }}>
-                <label style={fieldLabelStyle}>Engine-Threads</label>
-                <select value={threads} onChange={(e) => setThreads(Number(e.target.value))} style={inputStyle}>
-                  <option value={1}>1 Thread (Standard)</option>
-                  <option value={2}>2 Threads</option>
-                  <option value={4}>4 Threads</option>
-                </select>
-              </div>
-              <div style={{ flex: 1 }}>
-                <label style={fieldLabelStyle}>Engine-Hash (MB)</label>
-                <select value={hashMb} onChange={(e) => setHashMb(Number(e.target.value))} style={inputStyle}>
-                  <option value={64}>64 MB</option>
-                  <option value={128}>128 MB</option>
-                  <option value={256}>256 MB</option>
-                  <option value={512}>512 MB</option>
-                </select>
-              </div>
-            </div>
-
-            {/* Stockfish Engine Status & Management */}
-            <div style={{ background: '#24231e', border: '1px solid #2e2b24', borderRadius: '10px', padding: '14px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
-                <span style={{ fontSize: '0.9rem', fontWeight: 700, color: '#ffffff' }}>Stockfish UCI Engine</span>
-                {engineStatus.installed ? (
-                  <span style={{ color: '#81b64c', fontSize: '0.82rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <CheckCircle size={15} />
-                    {engineStatus.engineName}
-                    {engineStatus.ready ? ' aktiv' : ' bereit (startet bei Bedarf)'}
-                  </span>
-                ) : (
-                  <span style={{ color: '#e69d00', fontSize: '0.82rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <AlertTriangle size={15} />
-                    Nicht gefunden (Fallback aktiv)
-                  </span>
-                )}
-              </div>
-
-              <div style={{ fontSize: '0.82rem', color: '#a8a6a0', marginBottom: '12px', lineHeight: '1.4' }}>
-                Pfad: <code style={{ color: '#ffffff', background: '#161512', padding: '2px 6px', borderRadius: '4px' }}>{engineStatus.path}</code>
-              </div>
-
-              <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-                <button className="btn-secondary" onClick={onOpenEngineFolder} style={{ flex: 1, minWidth: '180px' }}>
-                  <FolderOpen size={16} />
-                  <span>Engine-Ordner öffnen</span>
-                </button>
-                <button className="btn-secondary" onClick={onSelectStockfishFile} style={{ flex: 1, minWidth: '180px' }}>
-                  <FileCode size={16} />
-                  <span>stockfish.exe auswählen...</span>
-                </button>
-              </div>
-
-              <div style={{ marginTop: '10px', fontSize: '0.78rem', color: '#7d7b74' }}>
-                Tipp: Lade die Windows x86-64-avx2 Version von{' '}
-                <span style={{ color: '#81b64c' }}>stockfishchess.org</span> herunter und platziere sie im Ordner <code>engine/stockfish.exe</code>.
-              </div>
-            </div>
-            <span style={hintStyle}>
-              Eine automatische Reanalyse läuft nur auf ausdrückliche Aktion — gespeicherte Partien werden nie im
-              Hintergrund überschrieben.
-            </span>
-          </Section>
-
-          {/* ─── Brett & Darstellung ─── */}
-          <Section title="Brett & Darstellung">
-            <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', cursor: 'pointer' }}>
-              <span>
-                <span style={{ display: 'block', fontWeight: 600, fontSize: '0.9rem', color: '#ffffff' }}>Beste Züge (grüne Pfeile)</span>
-                <span style={{ display: 'block', fontSize: '0.78rem', color: '#a8a6a0', marginTop: '2px' }}>
-                  Grün = legaler Engine-Bestzug aus der sichtbaren Stellung.
-                </span>
-              </span>
-              <input
-                type="checkbox"
-                checked={bestArrows}
-                onChange={(e) => setBestArrows(e.target.checked)}
-                style={{ width: '18px', height: '18px', accentColor: '#81b64c', cursor: 'pointer', flexShrink: 0 }}
-              />
-            </label>
-
-            <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', cursor: 'pointer' }}>
-              <span>
-                <span style={{ display: 'block', fontWeight: 600, fontSize: '0.9rem', color: '#ffffff' }}>Angriffshinweise (orange Pfeile)</span>
-                <span style={{ display: 'block', fontSize: '0.78rem', color: '#a8a6a0', marginTop: '2px' }}>
-                  Markiert Angriffe auf König oder wertvolle Figuren der am Zug befindlichen Seite — kein Garant
-                  für Materialverlust. Zugfehler erscheinen als Badge, nicht als oranger Pfeil.
-                </span>
-              </span>
-              <input
-                type="checkbox"
-                checked={threatArrows}
-                onChange={(e) => setThreatArrows(e.target.checked)}
-                style={{ width: '18px', height: '18px', accentColor: '#e69d00', cursor: 'pointer', flexShrink: 0 }}
-              />
-            </label>
-
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <div>
-                <div style={{ fontWeight: 600, fontSize: '0.9rem', color: '#ffffff' }}>Schach-Sounds</div>
-                <div style={{ fontSize: '0.78rem', color: '#a8a6a0' }}>Zug-, Schlag- und Blunder-Töne abspielen</div>
-              </div>
-              <input
-                type="checkbox"
-                checked={soundEnabled}
-                onChange={(e) => setSoundEnabled(e.target.checked)}
-                style={{ width: '18px', height: '18px', accentColor: '#81b64c', cursor: 'pointer' }}
-              />
-            </div>
-          </Section>
-
-          {/* ─── Training ─── */}
-          <Section title="Training">
-            <div>
-              <span style={fieldLabelStyle}>Wiederholungsabstände (Preset)</span>
-              <select
-                value={scheduleDraft.preset}
-                onChange={(e) => {
-                  const preset = e.target.value as ReviewScheduleConfig['preset'];
-                  setScheduleDraft({ mode: 'preset', preset });
-                  setCustomDaysInput('');
-                }}
-                style={inputStyle}
+        {/* Gegliederte Unterbereiche für Desktop & Mobile */}
+        <div className="settings-tabs" role="tablist" aria-label="Einstellungsbereiche">
+          {SETTINGS_TABS.map(({ id, label, Icon }) => {
+            const selected = activeSection === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                className={`settings-tab-btn ${selected ? 'active' : ''}`}
+                onClick={() => setActiveSection(id)}
               >
-                <option value="frequent">Häufig — 10 min · 1 · 2 · 4 · 7 · 14 Tage</option>
-                <option value="normal">Normal — 10 min · 1 · 3 · 7 · 14 · 30 Tage (Standard)</option>
-                <option value="relaxed">Entspannt — 10 min · 2 · 5 · 10 · 21 · 45 Tage</option>
-              </select>
-              <span style={hintStyle}>
-                Aktive Leiter: {scheduleIntervalsMs(scheduleDraft).map(formatIntervalMs).join(' · ')}
-              </span>
-            </div>
-            <div>
-              <span style={fieldLabelStyle}>Eigene Intervalle (Tage, kommagetrennt)</span>
-              <input
-                type="text"
-                value={customDaysInput}
-                onChange={(e) => handleCustomDaysChange(e.target.value)}
-                placeholder="z. B. 1, 3, 7, 14, 30"
-                style={inputStyle}
-              />
-              <span style={hintStyle}>
-                Mindestens 2 Stufen; kürzeste 10 min, längste 365 Tage; max. 8 Stufen. Leer = Preset.
-              </span>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
-              <span style={{ fontSize: '0.8rem', color: '#a8a6a0', lineHeight: 1.5 }}>
-                Preset-Wechsel ändert bestehende Fälligkeiten nicht — „Neu berechnen“ wendet die angezeigte
-                Leiter an (jede Karte bleibt in ihrer Stufe, nur dueAt wandert).
-              </span>
-              <button className="btn-secondary" onClick={handleRecalculate} disabled={recalcBusy} style={{ flexShrink: 0 }}>
-                <Save size={16} />
-                <span>{recalcBusy ? 'Berechne …' : 'Neu berechnen'}</span>
+                <Icon size={15} />
+                <span>{label}</span>
               </button>
-            </div>
-            {recalcMsg && <div style={hintStyle}>{recalcMsg}</div>}
-          </Section>
+            );
+          })}
+        </div>
 
-          {/* ─── Daten & Datenschutz ─── */}
-          <Section title="Daten & Datenschutz">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontWeight: 600, fontSize: '0.9rem', color: '#ffffff' }}>Datenpfad</div>
-                <div style={{ fontSize: '0.78rem', color: '#a8a6a0', wordBreak: 'break-all', lineHeight: 1.4 }}>
-                  {dataPath || 'Datenpfad wird geladen …'}
+        <div className="settings-modal-body" role="tabpanel">
+          {activeSection === 'profile' && (
+            <Section title="Konten & Synchronisierung">
+              <div>
+                <label style={fieldLabelStyle}>Dein Spielername (lokales Profil)</label>
+                <input
+                  type="text"
+                  value={playerName}
+                  onChange={(e) => setPlayerName(e.target.value)}
+                  placeholder="Dein Anzeigename oder PGN-Spielername"
+                  style={inputStyle}
+                />
+                <span style={hintStyle}>
+                  Beide Plattformkonten gehören zu diesem Profil, auch mit unterschiedlichen Namen.
+                  Für manuelle PGNs wird zusätzlich dieser Spielername erkannt. Umbenennen erhält den Lernstand.
+                </span>
+              </div>
+
+              <AccountSyncBlock
+                platformLabel="chess.com"
+                username={chessComUsername}
+                onUsernameChange={setChessComUsername}
+                placeholder="z. B. hikaru"
+                lastSync={lastSyncBy.chesscom}
+                busy={syncBusyBy === 'chesscom'}
+                message={syncMsgBy.chesscom}
+                onSync={() => void handleSync('chesscom')}
+              />
+              <AccountSyncBlock
+                platformLabel="Lichess"
+                username={lichessUsername}
+                onUsernameChange={setLichessUsername}
+                placeholder="z. B. drnykterstein"
+                lastSync={lastSyncBy.lichess}
+                busy={syncBusyBy === 'lichess'}
+                message={syncMsgBy.lichess}
+                onSync={() => void handleSync('lichess')}
+              />
+              <div style={{ ...accountCardStyle, display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', cursor: 'pointer' }}>
+                  <span>
+                    <span style={{ display: 'block', fontWeight: 600, fontSize: '0.88rem', color: '#ffffff' }}>
+                      Beim App-Start automatisch nach neuen Partien suchen
+                    </span>
+                    <span style={{ display: 'block', fontSize: '0.78rem', color: '#a8a6a0', marginTop: '2px' }}>
+                      Prüft beim Programmstart einmalig alle hinterlegten Plattformkonten auf neue Partien.
+                    </span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={autoSyncOnStartup}
+                    onChange={(e) => setAutoSyncOnStartup(e.target.checked)}
+                    style={{ width: '18px', height: '18px', accentColor: '#81b64c', cursor: 'pointer', flexShrink: 0 }}
+                  />
+                </label>
+
+                <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', cursor: 'pointer' }}>
+                  <span>
+                    <span style={{ display: 'block', fontWeight: 600, fontSize: '0.88rem', color: '#ffffff' }}>
+                      Neu gefundene Partien automatisch analysieren
+                    </span>
+                    <span style={{ display: 'block', fontSize: '0.78rem', color: '#a8a6a0', marginTop: '2px' }}>
+                      Startet für beim Auto-Sync neu geladene Partien direkt die Stockfish-Analyse.
+                    </span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={autoAnalyzeNewGames}
+                    onChange={(e) => setAutoAnalyzeNewGames(e.target.checked)}
+                    style={{ width: '18px', height: '18px', accentColor: '#81b64c', cursor: 'pointer', flexShrink: 0 }}
+                  />
+                </label>
+              </div>
+              <LanSyncPanel />
+            </Section>
+          )}
+
+          {activeSection === 'engine' && (
+            <Section title="Analyse & Stockfish Engine">
+              <div>
+                <label style={fieldLabelStyle}>Standard-Analysetiefe</label>
+                <select value={depth} onChange={(e) => setDepth(Number(e.target.value))} style={inputStyle}>
+                  <option value={12}>Tiefe 12 (Sehr schnell)</option>
+                  <option value={14}>Tiefe 14 (Ausgewogen & genau - Empfohlen)</option>
+                  <option value={18}>Tiefe 18 (Tiefgründige Meister-Analyse)</option>
+                </select>
+                <span style={hintStyle}>
+                  Kosten pro Stufe: Tiefe 12 ≈ wenige Sekunden pro Zug, Tiefe 14 ≈ rund doppelt so lang (Empfehlung für
+                  Partieanalysen), Tiefe 18 ≈ deutlich mehr Rechenzeit — bei Hintergrund-Jobs entsprechend langsamer.
+                  Die Tiefe wird beim Job-Start festgehalten; ein späterer Wechsel ändert laufende Jobs nicht.
+                </span>
+              </div>
+
+              <div className="settings-two-col">
+                <div style={{ flex: 1 }}>
+                  <label style={fieldLabelStyle}>Engine-Threads</label>
+                  <select value={threads} onChange={(e) => setThreads(Number(e.target.value))} style={inputStyle}>
+                    <option value={1}>1 Thread (Standard)</option>
+                    <option value={2}>2 Threads</option>
+                    <option value={4}>4 Threads</option>
+                  </select>
+                </div>
+                <div style={{ flex: 1 }}>
+                  <label style={fieldLabelStyle}>Engine-Hash (MB)</label>
+                  <select value={hashMb} onChange={(e) => setHashMb(Number(e.target.value))} style={inputStyle}>
+                    <option value={64}>64 MB</option>
+                    <option value={128}>128 MB</option>
+                    <option value={256}>256 MB</option>
+                    <option value={512}>512 MB</option>
+                  </select>
                 </div>
               </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', flexShrink: 0 }}>
-                <button className="btn-secondary" onClick={handleOpenDataFolder}>
-                  <HardDrive size={16} />
-                  <span>Ordner öffnen</span>
-                </button>
-                <button className="btn-secondary" onClick={() => void handleBackup()} disabled={backupBusy}>
-                  <Save size={16} />
-                  <span>{backupBusy ? 'Erstellt Backup …' : 'Backup erstellen'}</span>
-                </button>
+
+              <div style={{ background: '#24231e', border: '1px solid #2e2b24', borderRadius: '10px', padding: '14px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', gap: '8px', flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: '0.9rem', fontWeight: 700, color: '#ffffff' }}>Stockfish UCI Engine</span>
+                  {engineStatus.installed ? (
+                    <span style={{ color: '#81b64c', fontSize: '0.82rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <CheckCircle size={15} />
+                      {engineStatus.engineName}
+                      {engineStatus.ready ? ' aktiv' : ' bereit (startet bei Bedarf)'}
+                    </span>
+                  ) : (
+                    <span style={{ color: '#e69d00', fontSize: '0.82rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <AlertTriangle size={15} />
+                      Nicht gefunden (Fallback aktiv)
+                    </span>
+                  )}
+                </div>
+
+                <div style={{ fontSize: '0.82rem', color: '#a8a6a0', marginBottom: '12px', lineHeight: '1.4', wordBreak: 'break-all' }}>
+                  Pfad: <code style={{ color: '#ffffff', background: '#161512', padding: '2px 6px', borderRadius: '4px' }}>{engineStatus.path}</code>
+                </div>
+
+                <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                  <button className="btn-secondary" onClick={onOpenEngineFolder} style={{ flex: 1, minWidth: '160px' }}>
+                    <FolderOpen size={16} />
+                    <span>Engine-Ordner öffnen</span>
+                  </button>
+                  <button className="btn-secondary" onClick={onSelectStockfishFile} style={{ flex: 1, minWidth: '160px' }}>
+                    <FileCode size={16} />
+                    <span>stockfish.exe auswählen...</span>
+                  </button>
+                </div>
+
+                <div style={{ marginTop: '10px', fontSize: '0.78rem', color: '#7d7b74' }}>
+                  Desktop: Windows x86-64-avx2 von{' '}
+                  <span style={{ color: '#81b64c' }}>stockfishchess.org</span> als <code>engine/stockfish.exe</code>. Auf Android läuft Stockfish 10 WebAssembly direkt lokal im Hintergrund.
+                </div>
               </div>
-            </div>
-            <span style={hintStyle}>
-              Alle Daten liegen lokal auf diesem Gerät (Partien, Lernfortschritte, Einstellungen). Kein Passwort
-              und keine Zugangsdaten werden gespeichert, geloggt oder exportiert. Partien importieren über
-              Archiv → PGN-Import. „Backup erstellen“ kopiert alle JSON-Datendateien in einen
-              datierten Unterordner (backups/) im Datenpfad. Lernfortschritte liegen im Browser-Speicher
-              (localStorage) und sind im Datenordner nicht enthalten.
+              <span style={hintStyle}>
+                Eine automatische Reanalyse läuft nur auf ausdrückliche Aktion — gespeicherte Partien werden nie im
+                Hintergrund überschrieben.
+              </span>
+            </Section>
+          )}
+
+          {activeSection === 'training' && (
+            <>
+              <Section title="Brett & Darstellung">
+                <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', cursor: 'pointer' }}>
+                  <span>
+                    <span style={{ display: 'block', fontWeight: 600, fontSize: '0.9rem', color: '#ffffff' }}>Beste Züge (grüne Pfeile)</span>
+                    <span style={{ display: 'block', fontSize: '0.78rem', color: '#a8a6a0', marginTop: '2px' }}>
+                      Grün zeigt im Partie-Review die beste Möglichkeit für den zuletzt gespielten Zug.
+                    </span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={bestArrows}
+                    onChange={(e) => setBestArrows(e.target.checked)}
+                    style={{ width: '18px', height: '18px', accentColor: '#81b64c', cursor: 'pointer', flexShrink: 0 }}
+                  />
+                </label>
+
+                <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', cursor: 'pointer' }}>
+                  <span>
+                    <span style={{ display: 'block', fontWeight: 600, fontSize: '0.9rem', color: '#ffffff' }}>Angriffshinweise (orange Pfeile)</span>
+                    <span style={{ display: 'block', fontSize: '0.78rem', color: '#a8a6a0', marginTop: '2px' }}>
+                      Markiert Angriffe auf König oder wertvolle Figuren der am Zug befindlichen Seite — kein Garant
+                      für Materialverlust. Zugfehler erscheinen als Badge, nicht als oranger Pfeil.
+                    </span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={threatArrows}
+                    onChange={(e) => setThreatArrows(e.target.checked)}
+                    style={{ width: '18px', height: '18px', accentColor: '#e69d00', cursor: 'pointer', flexShrink: 0 }}
+                  />
+                </label>
+
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: '0.9rem', color: '#ffffff' }}>Schach-Sounds</div>
+                    <div style={{ fontSize: '0.78rem', color: '#a8a6a0' }}>Zug-, Schlag- und Blunder-Töne abspielen</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={soundEnabled}
+                    onChange={(e) => setSoundEnabled(e.target.checked)}
+                    style={{ width: '18px', height: '18px', accentColor: '#81b64c', cursor: 'pointer' }}
+                  />
+                </div>
+              </Section>
+
+              <Section title="Training & Wiederholung">
+                <label style={fieldLabelStyle}>Eröffnungsqualität auswerten bis Zug
+                  <select aria-label="Eröffnungsphase bis Zug" style={inputStyle} value={openingWindow} onChange={event => setOpeningWindow(Number(event.target.value))}>
+                    {[8, 10, 12, 15, 20].map(value => <option key={value} value={value}>{value}</option>)}
+                  </select>
+                  <span style={hintStyle}>Nur eigene Entscheidungen in diesem Zugfenster zählen für Eröffnungsgenauigkeit und Eröffnungsfehler. Spätere Partiefehler bleiben getrennt.</span>
+                </label>
+                <div>
+                  <span style={fieldLabelStyle}>Wiederholungsabstände (Preset)</span>
+                  <select
+                    value={scheduleDraft.preset}
+                    onChange={(e) => {
+                      const preset = e.target.value as ReviewScheduleConfig['preset'];
+                      setScheduleDraft({ mode: 'preset', preset });
+                      setCustomDaysInput('');
+                    }}
+                    style={inputStyle}
+                  >
+                    <option value="frequent">Häufig — 10 min · 1 · 2 · 4 · 7 · 14 Tage</option>
+                    <option value="normal">Normal — 10 min · 1 · 3 · 7 · 14 · 30 Tage (Standard)</option>
+                    <option value="relaxed">Entspannt — 10 min · 2 · 5 · 10 · 21 · 45 Tage</option>
+                  </select>
+                  <span style={hintStyle}>
+                    Aktive Leiter: {scheduleIntervalsMs(scheduleDraft).map(formatIntervalMs).join(' · ')}
+                  </span>
+                </div>
+                <div>
+                  <span style={fieldLabelStyle}>Eigene Intervalle (Tage, kommagetrennt)</span>
+                  <input
+                    type="text"
+                    value={customDaysInput}
+                    onChange={(e) => handleCustomDaysChange(e.target.value)}
+                    placeholder="z. B. 1, 3, 7, 14, 30"
+                    style={inputStyle}
+                  />
+                  <span style={hintStyle}>
+                    Mindestens 2 Stufen; kürzeste 10 min, längste 365 Tage; max. 8 Stufen. Leer = Preset.
+                  </span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: '0.8rem', color: '#a8a6a0', lineHeight: 1.5, flex: '1 1 220px' }}>
+                    Preset-Wechsel ändert bestehende Fälligkeiten nicht — „Neu berechnen“ wendet die angezeigte
+                    Leiter an (jede Karte bleibt in ihrer Stufe, nur dueAt wandert).
+                  </span>
+                  <button className="btn-secondary" onClick={handleRecalculate} disabled={recalcBusy} style={{ flexShrink: 0 }}>
+                    <Save size={16} />
+                    <span>{recalcBusy ? 'Berechne …' : 'Neu berechnen'}</span>
+                  </button>
+                </div>
+                {recalcMsg && <div style={hintStyle}>{recalcMsg}</div>}
+              </Section>
+            </>
+          )}
+
+          {activeSection === 'data' && (
+            <Section title="Daten & Datenschutz">
+              <div className="settings-data-card">
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontWeight: 600, fontSize: '0.9rem', color: '#ffffff' }}>Datenpfad</div>
+                  <div style={{ fontSize: '0.78rem', color: '#a8a6a0', wordBreak: 'break-all', lineHeight: 1.4, marginTop: '4px' }}>
+                    {dataPath || 'Datenpfad wird geladen …'}
+                  </div>
+                </div>
+                <div className="settings-data-actions">
+                  <button className="btn-secondary" onClick={handleOpenDataFolder}>
+                    <HardDrive size={16} />
+                    <span>Ordner öffnen</span>
+                  </button>
+                  <button className="btn-secondary" onClick={() => void handleBackup()} disabled={backupBusy}>
+                    <Save size={16} />
+                    <span>{backupBusy ? 'Erstellt Backup …' : 'Backup erstellen'}</span>
+                  </button>
+                  <button className="btn-secondary" onClick={() => void handleExport()} disabled={backupBusy}>Vollständig exportieren</button>
+                  <button className="btn-secondary" onClick={() => void handleRestore()} disabled={backupBusy}>Backup wiederherstellen</button>
+                </div>
+              </div>
+              <span style={hintStyle}>
+                Alle Daten liegen lokal auf diesem Gerät (Partien, Lernfortschritte, Einstellungen). Kein Passwort
+                und keine Zugangsdaten werden gespeichert, geloggt oder exportiert. Partien importieren über
+                Archiv → PGN-Import. „Backup erstellen“ sichert Datendateien und Lernspeicher im Datenordner.
+                „Vollständig exportieren“ enthält Partien, Profil, Einstellungen, Kartenhistorie und Eröffnungsfortschritt
+                in einer portablen Datei mit Prüfsumme. Beim Wiederherstellen werden die bisherigen Daten ersetzt;
+                vorher entsteht eine Sicherung. Der lokale Engine-Dateipfad bleibt erhalten.
+                Laufende Importaufträge werden nicht aus dem Export gestartet.
+              </span>
+              {backupMsg && <div style={hintStyle}>{backupMsg}</div>}
+            </Section>
+          )}
+        </div>
+
+        {/* Sticky Footer Save Action */}
+        <div className="settings-modal-footer">
+          {saveError ? (
+            <span style={{ color: '#e06c5a', fontSize: '0.86rem', fontWeight: 600 }}>
+              {saveError}
             </span>
-            {backupMsg && <div style={hintStyle}>{backupMsg}</div>}
-          </Section>
+          ) : savedSuccess ? (
+            <span style={{ color: '#81b64c', fontSize: '0.86rem', fontWeight: 600 }}>
+              Einstellungen erfolgreich gespeichert!
+            </span>
+          ) : <span />}
 
-          {/* Save Button */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '10px' }}>
-            {saveError ? (
-              <span style={{ color: '#e06c5a', fontSize: '0.88rem', fontWeight: 600 }}>
-                {saveError}
-              </span>
-            ) : savedSuccess ? (
-              <span style={{ color: '#81b64c', fontSize: '0.88rem', fontWeight: 600 }}>
-                Einstellungen erfolgreich gespeichert!
-              </span>
-            ) : <span />}
-
-            <button className="btn-primary" onClick={handleSave} disabled={saving} style={{ padding: '10px 24px' }}>
-              <Save size={16} />
-              <span>{saving ? 'Speichert…' : 'Speichern'}</span>
-            </button>
-          </div>
+          <button className="btn-primary" onClick={handleSave} disabled={saving} style={{ padding: '10px 24px' }}>
+            <Save size={16} />
+            <span>{saving ? 'Speichert…' : 'Speichern'}</span>
+          </button>
         </div>
       </div>
     </div>

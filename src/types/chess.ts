@@ -44,6 +44,14 @@ export interface EngineEvalResult {
   status?: 'complete' | 'partial' | 'unavailable';
 }
 
+/** Optional budgets for explicit, cancellable explanation searches. */
+export interface EngineSearchOptions {
+  requestId?: string;
+  maxTimeMs?: number;
+  deadlineAt?: number;
+  searchMoves?: string[];
+}
+
 export interface MoveAnalysis {
   ply: number;
   moveNumber: number;
@@ -56,6 +64,8 @@ export interface MoveAnalysis {
   captured?: string;
   isCheck: boolean;
   isCheckmate: boolean;
+  /** Exactly one legal move existed before this move; no decision to penalize. */
+  isForced?: boolean;
   fenBefore: string;
   fenAfter: string;
   evalBefore: EngineEvalResult;
@@ -101,6 +111,8 @@ export interface BrilliantEvidence {
 export interface GameMetadata {
   id: string;
   createdAt: string;
+  /** Actual play time; never the import time. */
+  playedAt?: string;
   event?: string;
   site?: string;
   date?: string;
@@ -131,15 +143,186 @@ export interface GameAnalysis extends GameMetadata {
   previousIds?: string[];
   brilliantScan?: { version: number; depth: number; complete: boolean };
   missedOpportunityVersion?: number;
+  forcedMoveVersion?: number;
+  moveClassificationVersion?: number;
+}
+
+export interface OpeningFocus {
+  id: string;
+  name: string;
+  eco?: string;
+  color: 'w' | 'b';
+  anchorFen: string;
+  prefixUci: string[];
+  positionLabel: string;
+}
+
+export interface OpeningPhaseStats extends OpeningFocus {
+  games: number;
+  gamesWithErrors: number;
+  errors: number;
+  inaccuracies: number;
+  mistakes: number;
+  blunders: number;
+  misses: number;
+  avgAccuracy: number | null;
+  avgChanceLoss: number;
+  decisions: number;
+  examples: Array<{ gameId: string; ply: number; san: string; moveNumber: number; quality: MoveQuality; winChanceDrop: number }>;
+}
+
+export type AnalyzedGame = GameAnalysis;
+export type PlayerIdentity = string | string[];
+export type MoveZoneId = '1-10' | '11-20' | '21-30' | '31-40' | '41+';
+export type CoreMoveQuality =
+  | 'brilliant'
+  | 'best'
+  | 'excellent'
+  | 'good'
+  | 'inaccuracy'
+  | 'mistake'
+  | 'blunder'
+  | 'miss';
+export type OpponentStrengthCategory = 'stronger' | 'equal' | 'weaker';
+
+export interface MoveZoneBucket {
+  zone: MoveZoneId;
+  label: string;
+  decisions: number;
+  errors: number;
+  inaccuracies: number;
+  mistakes: number;
+  blunders: number;
+  misses: number;
+  errorsPer100: number;
+  avgAccuracy: number | null;
+}
+
+export interface ConversionResilienceStats {
+  winningGamesReached: number;
+  winningGamesCompleted: number;
+  winningGamesConverted: number;
+  winningGamesSquandered: number;
+  squanderedWins: number;
+  squanderedDraws: number;
+  squanderedLosses: number;
+  conversionRate: number | null;
+  defensiveGamesFaced: number;
+  defensiveGamesCompleted: number;
+  defensiveGamesSaved: number;
+  defensiveGamesLost: number;
+  resilienceRate: number | null;
+}
+
+export interface TurningPointMove {
+  gameId: string;
+  opponent: string;
+  userColor: 'w' | 'b';
+  date: string;
+  result: string;
+  ply: number;
+  moveNumber: number;
+  san: string;
+  bestMoveSan: string;
+  classification: MoveQuality;
+  winChanceBefore: number;
+  winChanceAfter: number;
+  winChanceDrop: number;
+}
+
+export interface MoveQualityDistribution {
+  totalDecisions: number;
+  counts: Record<CoreMoveQuality, number>;
+  per100: Record<CoreMoveQuality, number>;
+}
+
+export interface PressureProfile {
+  checkDecisions: number;
+  checkErrors: number;
+  checkErrorsPer100: number;
+  checkAvgAccuracy: number | null;
+  normalDecisions: number;
+  normalErrors: number;
+  normalErrorsPer100: number;
+  normalAvgAccuracy: number | null;
+  sharpDecisions: number;
+  sharpErrors: number;
+  sharpErrorsPer100: number;
+  sharpAvgAccuracy: number | null;
+  quietDecisions: number;
+  quietErrors: number;
+  quietErrorsPer100: number;
+  quietAvgAccuracy: number | null;
+}
+
+export interface OpponentStrengthBucket {
+  category: OpponentStrengthCategory;
+  label: string;
+  games: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  winRate: number | null;
+  avgAccuracy: number | null;
+  errorsPer100: number;
+  decisions: number;
+  errors: number;
+}
+
+export interface FormComparison {
+  recentGames: number;
+  overallGames: number;
+  recentCompletedGames: number;
+  overallCompletedGames: number;
+  recentWinRate: number;
+  recentAccuracy: number;
+  recentErrorsPer100: number;
+  overallWinRate: number;
+  overallAccuracy: number;
+  overallErrorsPer100: number;
+  accuracyDelta: number;
+  errorsPer100Delta: number;
+}
+
+export interface TrainingRecommendation {
+  id: string;
+  priority: 'high' | 'medium' | 'low';
+  title: string;
+  summary: string;
+  evidence: string;
+  actionLabel: string;
+  targetPhase?: 'opening' | 'middlegame' | 'endgame';
+  targetMotif?: MissedIdea;
+  sampleGameId?: string;
+  samplePly?: number;
+}
+
+export interface DeepDiagnostics {
+  analyzedGames: number;
+  totalDecisions: number;
+  totalErrors: number;
+  moveZones: MoveZoneBucket[];
+  conversion: ConversionResilienceStats;
+  turningPoints: TurningPointMove[];
+  moveQuality: MoveQualityDistribution;
+  pressureProfile: PressureProfile;
+  opponentStrength: OpponentStrengthBucket[];
+  opponentStrengthUnknownGames: number;
+  formComparison: FormComparison;
+  recommendations: TrainingRecommendation[];
 }
 
 export interface PlayerStats {
+  performance?: import('./statistics').PerformanceOverview;
+  deepDiagnostics?: DeepDiagnostics;
   playerName: string;
   totalGames: number;
   winCount: number;
   lossCount: number;
   drawCount: number;
   avgAccuracy: number;
+  openingWindowMoves?: number;
+  openingPhaseStats?: OpeningPhaseStats[];
   colorPerformance: {
     white: { games: number; wins: number; losses: number; draws: number; avgAccuracy: number; winRate: number };
     black: { games: number; wins: number; losses: number; draws: number; avgAccuracy: number; winRate: number };
@@ -176,6 +359,7 @@ export interface PlayerStats {
     date?: string;
     /** T13: UTC-Zeitstempel der Partie (end_time/Import) — sortiert gleiche Tage deterministisch. */
     createdAt?: string;
+    playedAt?: string;
     accuracy: number;
     result: string;
     win: boolean;
@@ -236,7 +420,7 @@ export interface PlayerStats {
     blunders: number;
     /** T13: Fehler je Partie — relative Belastung statt absoluter Zahl. */
     blundersPerGame: number;
-    /** T13: Fehler in der Eröffnungsphase (max. Zug 10, nicht Endspiel) getrennt. */
+    /** Coarse errors inside the configured opening window; legacy whole-game grouping. */
     openingPhaseBlunders: number;
     avgAccuracy: number;
   }[];
@@ -250,6 +434,7 @@ export interface ArchiveItem extends GameMetadata {
   brilliantCount?: number;
   brilliantMoves?: Array<Pick<MoveAnalysis, 'ply' | 'moveNumber' | 'san' | 'color'>>;
   brilliantScan?: GameAnalysis['brilliantScan'];
+  analysisPartial?: boolean;
 }
 
 /** Wiederholungsabstände (Phase 6): Preset oder explizite Intervallliste in Tagen. */
@@ -261,6 +446,9 @@ export interface ReviewScheduleConfig {
 }
 
 export interface AppSettings {
+  profileId: string;
+  playerAliases: string[];
+  accountAliases: { chessCom: string[]; lichess: string[] };
   playerName: string;
   /** Synchronisierung — getrennte Konten (leer = nicht konfiguriert). */
   chessComUsername: string;
@@ -271,6 +459,8 @@ export interface AppSettings {
   autoAnalyzeNewGames: boolean;
   stockfishPath: string;
   engineDepth: number;
+  /** Explicit evaluation window, full move numbers, independent of book exit. */
+  openingWindowMoves: number;
   /** UCI setoption — sicher geklemmt (1–4 Threads, 16–512 MB). */
   engineThreads: number;
   engineHashMb: number;
@@ -287,13 +477,17 @@ export interface AppSettings {
 
 /** Zentrale Defaults — electron/main.ts und Renderer nutzen dieselbe Quelle. */
 export const APP_SETTINGS_DEFAULTS: AppSettings = {
-  playerName: 'PlayerA',
+  profileId: 'local-profile',
+  playerAliases: [],
+  accountAliases: { chessCom: [], lichess: [] },
+  playerName: 'Mein Profil',
   chessComUsername: '',
   lichessUsername: '',
   autoSyncOnStartup: false,
   autoAnalyzeNewGames: true,
   stockfishPath: 'engine/stockfish.exe',
   engineDepth: 14,
+  openingWindowMoves: 12,
   engineThreads: 1,
   engineHashMb: 64,
   soundEnabled: true,
@@ -333,11 +527,16 @@ export function normalizeAppSettings(parsed: unknown, stockfishPathFallback?: st
   const p = (parsed && typeof parsed === 'object' ? parsed : {}) as Record<string, unknown>;
   const bool = (v: unknown, fallback: boolean): boolean => (typeof v === 'boolean' ? v : fallback);
   const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+  const names = (v: unknown): string[] => Array.isArray(v) ? [...new Set(v.filter((name): name is string => typeof name === 'string' && !!name.trim()).map(name => name.trim()))] : [];
+  const aliases = (p.accountAliases && typeof p.accountAliases === 'object' ? p.accountAliases : {}) as Record<string, unknown>;
   const clampInt = (v: unknown, lo: number, hi: number, fallback: number): number => {
     const n = typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : NaN;
     return Number.isNaN(n) ? fallback : Math.max(lo, Math.min(hi, n));
   };
   return {
+    profileId: /^[a-zA-Z0-9_-]{1,80}$/.test(str(p.profileId)) ? str(p.profileId) : APP_SETTINGS_DEFAULTS.profileId,
+    playerAliases: Array.isArray(p.playerAliases) ? [...new Set(p.playerAliases.filter((name): name is string => typeof name === 'string' && !!name.trim()).map(name => name.trim()))] : [],
+    accountAliases: { chessCom: names(aliases.chessCom), lichess: names(aliases.lichess) },
     playerName: str(p.playerName) || APP_SETTINGS_DEFAULTS.playerName,
     chessComUsername: str(p.chessComUsername),
     lichessUsername: str(p.lichessUsername),
@@ -348,6 +547,7 @@ export function normalizeAppSettings(parsed: unknown, stockfishPathFallback?: st
       stockfishPathFallback ||
       APP_SETTINGS_DEFAULTS.stockfishPath,
     engineDepth: clampInt(p.engineDepth, 1, 30, APP_SETTINGS_DEFAULTS.engineDepth),
+    openingWindowMoves: [8, 10, 12, 15, 20].includes(p.openingWindowMoves as number) ? p.openingWindowMoves as number : 12,
     engineThreads: clampInt(p.engineThreads, 1, 4, APP_SETTINGS_DEFAULTS.engineThreads),
     engineHashMb: clampInt(p.engineHashMb, 16, 512, APP_SETTINGS_DEFAULTS.engineHashMb),
     soundEnabled: bool(p.soundEnabled, APP_SETTINGS_DEFAULTS.soundEnabled),

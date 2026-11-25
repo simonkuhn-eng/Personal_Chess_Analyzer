@@ -1,3 +1,4 @@
+import { materialBalance } from './lineEvidence';
 import { Chess, type Color, type Square } from 'chess.js';
 import type { MoveAnalysis } from '../types/chess';
 
@@ -57,8 +58,10 @@ export interface CapturedMaterial {
 export function capturedMaterial(moves: MoveAnalysis[], ply: number): CapturedMaterial {
   const byWhite: PieceType[] = [];
   const byBlack: PieceType[] = [];
-  let whiteGain = 0;
-  let blackGain = 0;
+  let initial = 0;
+  try { if (moves[0]) initial = materialBalance(new Chess(moves[0].fenBefore), 'w'); } catch { /* Invalid positions have no inferred balance. */ }
+  let whiteGain = Math.max(0, initial);
+  let blackGain = Math.max(0, -initial);
   for (const move of moves.slice(0, Math.max(0, ply))) {
     const captures = move.color === 'w' ? byWhite : byBlack;
     if (move.captured && move.captured in PIECE_VALUES) {
@@ -88,6 +91,7 @@ export function capturedMaterialAfterLine(moves: MoveAnalysis[], ply: number, fe
   let advantage = base.whiteLead - base.blackLead;
   let chess: Chess;
   try { chess = new Chess(fen); } catch { return base; }
+  if (!moves.length) advantage = materialBalance(chess, 'w');
 
   for (const uci of lineUci) {
     if (!/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(uci)) break;

@@ -40,14 +40,14 @@ export async function createLichessJob(username: string, daysWindow: number): Pr
   // R06-Analog: Discovery läuft OHNE Pipeline-Schreibzugriff (Netzwerk kann
   // lange dauern) — währenddessen bleiben Driver-Claims/Patches unangetastet.
   const knownAtStart = new Set(readLichessPipeline().knownIds);
-  const fetched = await fetchLichessGames(cleanName, sinceMs, 200);
+  const fetched = await fetchLichessGames(cleanName, sinceMs);
   const discovered: PipelineJobGame[] = [];
   for (const summary of fetched) {
     if (!isSupportedLichessGame(summary)) continue;
     if (!withinLichessWindow(summary.endedAt, nowMs, days)) continue; // Grenzfälle — keine zu-alten Partien
     if (knownAtStart.has(summary.sourceId)) continue; // eindeutige Quell-ID VOR der teuren Analyse
     knownAtStart.add(summary.sourceId);
-    discovered.push({ sourceId: summary.sourceId, pgn: summary.pgn });
+    discovered.push({ sourceId: summary.sourceId, pgn: summary.pgn, playedAt: new Date(summary.endedAt).toISOString() });
   }
 
   // R05/R06-Analog: Merge synchron/event-loop-atomar mit FRISCHEM Stand.

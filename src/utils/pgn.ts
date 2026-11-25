@@ -1,6 +1,7 @@
 import { Chess } from 'chess.js';
 import { GameMetadata } from '../types/chess';
 import { detectOpeningFromSanHistory } from './openingBook';
+import { parsePlayedAt } from './gameTime';
 
 // Standard openings lookup table for common initial move sequences
 const COMMON_OPENINGS: Record<string, { eco: string; name: string }> = {
@@ -81,6 +82,7 @@ export function parsePgnMetadata(pgnText: string): GameMetadata {
   return {
     id: stableGameId(identityKey),
     createdAt: new Date().toISOString(),
+    playedAt: parsePlayedAt(header['UTCDate'] || header['Date'] || undefined, header['UTCTime'] || undefined),
     event,
     site,
     date,
@@ -207,7 +209,7 @@ export function gameIdentityKey(input: {
 }): string {
   const normalize = (value?: string) => (value || '').trim().toLowerCase().replace(/\s+/g, ' ');
   const siteNorm = normalize(input.site);
-  const liveMatch = siteNorm.match(/chess\.com\/(?:game|games)\/(?:live\/)?(\d+)/);
+  const liveMatch = siteNorm.match(/chess\.com\/(?:game|games)\/(?:(?:live|daily)\/)?(\d+)/);
   if (liveMatch) {
     return `chesscom:${liveMatch[1]}`;
   }
@@ -253,8 +255,8 @@ export function sameSourceIdentity(
   b: { date?: string; site?: string; result?: string; timeControl?: string }
 ): boolean {
   const normalize = (value?: string) => (value || '').trim().toLowerCase().replace(/\s+/g, ' ');
-  const liveA = normalize(a.site).match(/chess\.com\/(?:game|games)\/(?:live\/)?(\d+)/);
-  const liveB = normalize(b.site).match(/chess\.com\/(?:game|games)\/(?:live\/)?(\d+)/);
+  const liveA = normalize(a.site).match(/chess\.com\/(?:game|games)\/(?:(?:live|daily)\/)?(\d+)/);
+  const liveB = normalize(b.site).match(/chess\.com\/(?:game|games)\/(?:(?:live|daily)\/)?(\d+)/);
   if (liveA && liveB) return liveA[1] === liveB[1];
   let dateConfirmed = false;
   for (const field of ['date', 'site', 'result', 'timeControl'] as const) {

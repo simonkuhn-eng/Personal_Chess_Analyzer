@@ -1,6 +1,15 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { GameAnalysis, AppSettings, PlayerStats, ArchiveItem, MissedIdea, APP_SETTINGS_DEFAULTS } from './types/chess';
+import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
+import { Chess } from 'chess.js';
+import { configureProfile, migrateProfileStorage } from './utils/profile';
+import { isReliableGame, isReliableEvaluation, isReliableGameMove } from './utils/evaluationReliability';
+import { appendVariation, variationPosition, type ReviewVariation } from './utils/reviewVariation';
+import { ReviewVariationPanel } from './components/ReviewVariationPanel';
+import { StorageStatus } from './components/StorageStatus';
+import { GameAnalysis, AppSettings, PlayerStats, ArchiveItem, MissedIdea, OpeningFocus, APP_SETTINGS_DEFAULTS } from './types/chess';
+import type { StatisticsFilter } from './types/statistics';
+import { DEFAULT_STATISTICS_FILTER } from './utils/statisticsFilter';
 import { resolvePlayerColor } from './utils/moveInsights';
+import { replaceLearningStorage } from './utils/learningStorage';
 import { setReviewSchedule } from './utils/reviews';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Chessboard } from './components/Chessboard';
@@ -8,32 +17,58 @@ import { CapturedPieces } from './components/CapturedPieces';
 import { EvalBar } from './components/EvalBar';
 import { EvalChart } from './components/EvalChart';
 import { ReviewPanel } from './components/ReviewPanel';
-import { PgnImportModal } from './components/PgnImportModal';
-import { ChessComImportModal } from './components/ChessComImportModal';
-import { TrainingModal } from './components/TrainingModal';
-import { TrainingDeckView } from './components/TrainingDeckView';
-import { OpeningTrainerView } from './components/OpeningTrainerView';
-import { ArchiveView } from './components/ArchiveView';
-import { AnalyticsDashboard } from './components/AnalyticsDashboard';
-import { SettingsModal } from './components/SettingsModal';
 import { TopMovesPanel } from './components/TopMovesPanel';
 import { sounds } from './utils/sound';
-import { analyzePgnGame } from './utils/analyzeGame';
-import { reviewBadgeQuality } from './utils/analysis';
-import { legalReviewTopMoves, matchingLiveReview, reviewBestArrow, reviewPosition, type LiveReviewEvaluation } from './utils/reviewPresentation';
-import { capturedMaterial, threatenedPieceArrows } from './utils/boardPresentation';
+import { reviewBadgeQuality, terminalEval } from './utils/analysis';
+import { legalReviewTopMoves, matchingLiveReview, reviewBestArrow, reviewMoveBestArrow, reviewPosition, type LiveReviewEvaluation } from './utils/reviewPresentation';
+import { capturedMaterial, capturedMaterialAfterLine, threatenedPieceArrows } from './utils/boardPresentation';
 import {
   Sparkles,
   FolderKanban,
   Brain,
   Plus,
   Settings as SettingsIcon,
-  Crown,
   Layers,
   BookOpen,
+  Loader2,
 } from 'lucide-react';
 
 const DEFAULT_SETTINGS: AppSettings = APP_SETTINGS_DEFAULTS;
+const LAST_OPENED_GAME_KEY = 'pca-last-opened-game-id';
+
+function readLastOpenedGameId(): string | null {
+  try {
+    return localStorage.getItem(LAST_OPENED_GAME_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function persistLastOpenedGameId(id: string | null): void {
+  try {
+    if (id) localStorage.setItem(LAST_OPENED_GAME_KEY, id);
+    else localStorage.removeItem(LAST_OPENED_GAME_KEY);
+  } catch {
+    // Ignore restricted storage environments
+  }
+}
+
+const PgnImportModal = lazy(() => import('./components/PgnImportModal').then(module => ({ default: module.PgnImportModal })));
+const ChessComImportModal = lazy(() => import('./components/ChessComImportModal').then(module => ({ default: module.ChessComImportModal })));
+const TrainingModal = lazy(() => import('./components/TrainingModal').then(module => ({ default: module.TrainingModal })));
+const TrainingDeckView = lazy(() => import('./components/TrainingDeckView').then(module => ({ default: module.TrainingDeckView })));
+const OpeningTrainerView = lazy(() => import('./components/OpeningTrainerView').then(module => ({ default: module.OpeningTrainerView })));
+const ArchiveView = lazy(() => import('./components/ArchiveView').then(module => ({ default: module.ArchiveView })));
+const AnalyticsDashboard = lazy(() => import('./components/AnalyticsDashboard').then(module => ({ default: module.AnalyticsDashboard })));
+const StatisticsFilters = lazy(() => import('./components/PerformanceStatistics').then(module => ({ default: module.StatisticsFilters })));
+const SettingsModal = lazy(() => import('./components/SettingsModal').then(module => ({ default: module.SettingsModal })));
+const AiCoachPanel = lazy(() => import('./components/AiCoachPanel').then(module => ({ default: module.AiCoachPanel })));
+const LoadingView: React.FC<{ children?: React.ReactNode }> = ({ children = 'Ansicht wird geladen …' }) => (
+  <div role="status" className="loading-view">
+    <Loader2 size={28} className="loading-view-spinner" aria-hidden="true" />
+    <span>{children}</span>
+  </div>
+);
 
 /** Phase 6: markJob-Signatur — identisch für chess.com- und Lichess-Pipeline. */
 type PipelineMark = (
@@ -49,6 +84,31 @@ export const App: React.FC = () => {
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [liveReview, setLiveReview] = useState<LiveReviewEvaluation | null>(null);
   const [topMovesPending, setTopMovesPending] = useState(false);
+  const [variation, setVariation] = useState<ReviewVariation | null>(null);
+  const [variationPlaying, setVariationPlaying] = useState(false);
+  const [pipelinesPaused, setPipelinesPaused] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [dataVersion, setDataVersion] = useState(0);
+  const [statsLoading, setStatsLoading] = useState(false);
+  const [statsError, setStatsError] = useState<string | null>(null);
+  const [isCompactViewport, setIsCompactViewport] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 768px)').matches
+      : false
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 768px)');
+    const update = () => setIsCompactViewport(mq.matches);
+    update();
+    mq.addEventListener('change', update);
+    return () => mq.removeEventListener('change', update);
+  }, []);
+  const refreshGeneration = useRef(0);
+  const statsLoadedKey = useRef('');
+  const reviewEvaluationCache = useRef(new Map<string, LiveReviewEvaluation>());
 
   // Modals
   const [isImportOpen, setIsImportOpen] = useState<boolean>(false);
@@ -56,11 +116,15 @@ export const App: React.FC = () => {
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [isTrainingOpen, setIsTrainingOpen] = useState<boolean>(false);
   const [isChessComOpen, setIsChessComOpen] = useState<boolean>(false);
+  const [isAiCoachOpen, setIsAiCoachOpen] = useState<boolean>(false);
+  const [aiCoachAnchorPly, setAiCoachAnchorPly] = useState<number>(0);
+  const [aiCoachStartToken, setAiCoachStartToken] = useState<number>(0);
 
   // Stored state
   const [gamesList, setGamesList] = useState<ArchiveItem[]>([]);
   const [trainingGames, setTrainingGames] = useState<GameAnalysis[]>([]);
   const [playerStats, setPlayerStats] = useState<PlayerStats | null>(null);
+  const [statisticsFilter, setStatisticsFilter] = useState<StatisticsFilter>(DEFAULT_STATISTICS_FILTER);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [engineStatus, setEngineStatus] = useState<{ installed: boolean; path: string; engineName: string; ready?: boolean }>({
     installed: false,
@@ -102,13 +166,15 @@ export const App: React.FC = () => {
 
   const refreshData = useCallback(async () => {
     const api = getElectron();
+    const generation = ++refreshGeneration.current;
     if (api) {
       try {
-        const games = await api.db.getGames();
-        setGamesList(games || []);
-
-        const appSettings = await api.settings.get();
+        const [appSettings, status] = await Promise.all([api.settings.get(), api.engine.getStatus()]);
+        if (generation !== refreshGeneration.current) return;
         if (appSettings) {
+          configureProfile(appSettings);
+          try { migrateProfileStorage(appSettings); setProfileError(null); }
+          catch { setProfileError('Vorhandener Lernstand konnte noch nicht ins stabile Profil übernommen werden. Bitte Speicher prüfen und Einstellungen erneut speichern. Die alten Einträge bleiben erhalten.'); }
           setSettings(appSettings);
           sounds.enabled = appSettings.soundEnabled ?? true;
           // Phase 6: Auto-Sync einmalig nach dem ersten Settings-Load
@@ -118,29 +184,36 @@ export const App: React.FC = () => {
           }
         }
 
-        const playerName = appSettings?.playerName || 'PlayerA';
-        const stats = await api.db.getPlayerStats(playerName);
-        setPlayerStats(stats);
-
-        const status = await api.engine.getStatus();
+        const playerName = appSettings?.playerName || APP_SETTINGS_DEFAULTS.playerName;
         if (status) {
           setEngineStatus(status);
         }
+        const games = await api.db.getGames();
+        if (generation !== refreshGeneration.current) return;
+        setGamesList(games || []);
+        setPlayerStats(null);
+        setDataVersion(value => value + 1);
+        setLoadError(null);
 
-        // Auto-load the latest game exactly once on startup
+        // Auto-load the last opened/analyzed game (falling back to latest) once on startup
         if (!autoLoadedRef.current && games && games.length > 0) {
           autoLoadedRef.current = true;
-          const latest = await api.db.getGame(games[0].id);
+          const savedLastId = readLastOpenedGameId();
+          const preferredId = savedLastId && games.some((g) => g.id === savedLastId) ? savedLastId : games[0].id;
+          const latest = await api.db.getGame(preferredId);
+          if (generation !== refreshGeneration.current) return;
           if (latest) {
             setCurrentGame(latest);
             setCurrentPly(0);
-            setIsFlipped(resolvePlayerColor(latest.white, latest.black, playerName) === 'b');
+            setIsFlipped(resolvePlayerColor(latest.white, latest.black, playerName, latest.site) === 'b');
           }
         }
       } catch (err) {
         console.error('Failed to load initial data:', err);
+        if (generation === refreshGeneration.current) setLoadError('Das Archiv konnte nicht geladen werden.');
       }
     }
+    if (generation === refreshGeneration.current) setInitialLoading(false);
   }, []);
 
   useEffect(() => {
@@ -148,12 +221,76 @@ export const App: React.FC = () => {
   }, [refreshData]);
 
   useEffect(() => {
+    const api = getElectron();
+    const onLanSyncApplied = () => {
+      void refreshData();
+    };
+    window.addEventListener('pca-lan-sync-applied', onLanSyncApplied);
+    const unsubscribeIpc = api?.lanSync?.onApplied?.((payload) => {
+      try {
+        replaceLearningStorage(payload.learningStorage);
+      } catch (err) {
+        console.error('Failed to persist LAN sync learning storage:', err);
+      }
+      window.dispatchEvent(new CustomEvent('pca-lan-sync-applied', { detail: payload.summary }));
+    });
+    return () => {
+      window.removeEventListener('pca-lan-sync-applied', onLanSyncApplied);
+      unsubscribeIpc?.();
+    };
+  }, [refreshData]);
+
+  // Diagnostics are only needed when their tab is open; leaving cancels active calculation.
+  useEffect(() => {
+    const api = getElectron();
+    if (activeTab !== 'analytics' || initialLoading || !api) return;
+    const key = `${dataVersion}:${settings.playerName}:${settings.openingWindowMoves}:${JSON.stringify(statisticsFilter)}`;
+    if (statsLoadedKey.current === key) { setStatsLoading(false); return; }
+    let cancelled = false;
+    setStatsLoading(true);
+    setStatsError(null);
+    const timer = window.setTimeout(() => {
+      api.db.getPlayerStats(settings.playerName, statisticsFilter).then(stats => {
+        if (!cancelled) { setPlayerStats(stats); statsLoadedKey.current = key; }
+      }).catch((err: unknown) => {
+        if (!cancelled && !(err instanceof DOMException && err.name === 'AbortError')) {
+          setStatsError('Die Fehler-Diagnostik konnte nicht geladen werden. Öffne den Tab erneut, um es noch einmal zu versuchen.');
+        }
+      }).finally(() => { if (!cancelled) setStatsLoading(false); });
+    }, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      setStatsLoading(false);
+      void api.db.cancelPlayerStats?.().catch(() => {});
+    };
+  }, [activeTab, dataVersion, settings.playerName, settings.openingWindowMoves, statisticsFilter, initialLoading]);
+
+  useEffect(() => {
     if (!currentGame) return;
-    const playerName = settings.playerName.trim().toLowerCase();
-    const isUserBlack = currentGame.black.trim().toLowerCase() === playerName;
-    const isUserWhite = currentGame.white.trim().toLowerCase() === playerName;
-    if (isUserBlack || isUserWhite) setIsFlipped(isUserBlack);
-  }, [currentGame, settings.playerName]);
+    const color = resolvePlayerColor(currentGame.white, currentGame.black, settings.playerName, currentGame.site);
+    if (color) setIsFlipped(color === 'b');
+  }, [currentGame, settings]);
+
+  const selectGamePly = (ply: number) => { setVariation(null); setVariationPlaying(false); setIsPlaying(false); setCurrentPly(ply); };
+  const activeVariation = variation && variation.gameId === currentGame?.id && variation.anchorPly === currentPly ? variation : null;
+  const exploreLine = (anchorPly: number, line: string[], label: string, autoplay = false, cursor = 1) => {
+    if (!currentGame) return;
+    const start = reviewPosition(currentGame, anchorPly);
+    const valid = variationPosition(start.fen, line);
+    if (!valid.steps.length) return;
+    setIsPlaying(false); setCurrentPly(start.ply);
+    setVariation({ gameId: currentGame.id, anchorPly: start.ply, returnPly: activeVariation?.returnPly ?? currentPly, line: valid.steps.map(step => step.uci), cursor: Math.min(cursor, valid.steps.length), label });
+    setVariationPlaying(autoplay);
+  };
+
+  useEffect(() => {
+    if (activeTab !== 'review' || isSettingsOpen || isImportOpen || isChessComOpen || isTrainingOpen) { setVariationPlaying(false); return; }
+    if (!variationPlaying || !activeVariation) return;
+    if (activeVariation.cursor >= activeVariation.line.length) { setVariationPlaying(false); return; }
+    const timer = window.setTimeout(() => setVariation(previous => previous ? { ...previous, cursor: previous.cursor + 1 } : null), 1100);
+    return () => window.clearTimeout(timer);
+  }, [variationPlaying, activeVariation?.gameId, activeVariation?.anchorPly, activeVariation?.cursor, activeTab, isSettingsOpen, isImportOpen, isChessComOpen, isTrainingOpen]);
 
   useEffect(() => {
     if (activeTab !== 'training') return;
@@ -187,7 +324,10 @@ export const App: React.FC = () => {
     if (activeTab !== 'review' || isImportOpen || isChessComOpen || isSettingsOpen || isTrainingOpen) {
       if (isPlaying) setIsPlaying(false);
     }
-  }, [activeTab, isImportOpen, isChessComOpen, isSettingsOpen, isTrainingOpen, isPlaying]);
+    if (activeTab !== 'review' || !currentGame) {
+      setIsAiCoachOpen(false);
+    }
+  }, [activeTab, currentGame, isImportOpen, isChessComOpen, isSettingsOpen, isTrainingOpen, isPlaying]);
 
   // Keyboard navigation
   useEffect(() => {
@@ -200,6 +340,16 @@ export const App: React.FC = () => {
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
       if (target?.tagName === 'BUTTON' && e.key === ' ') return;
       if (activeTab !== 'review' || !currentGame) return;
+
+      if (activeVariation && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', ' '].includes(e.key)) {
+        e.preventDefault();
+        if (e.key === ' ') setVariationPlaying(playing => !playing);
+        else {
+          setVariationPlaying(false);
+          setVariation(previous => previous ? { ...previous, cursor: e.key === 'Home' || e.key === 'ArrowUp' ? 0 : e.key === 'End' || e.key === 'ArrowDown' ? previous.line.length : Math.max(0, Math.min(previous.line.length, previous.cursor + (e.key === 'ArrowLeft' ? -1 : 1))) } : null);
+        }
+        return;
+      }
 
       if (e.key === 'ArrowLeft') {
         setCurrentPly((p) => Math.max(0, p - 1));
@@ -219,7 +369,31 @@ export const App: React.FC = () => {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeTab, currentGame, isImportOpen, isChessComOpen, isSettingsOpen, isTrainingOpen]);
+  }, [activeTab, currentGame, activeVariation, isImportOpen, isChessComOpen, isSettingsOpen, isTrainingOpen]);
+
+  // Android hardware back button handler: close overlays/variations/tabs cleanly before exiting
+  useEffect(() => {
+    const win = window as unknown as { __pcaHandleBack?: () => boolean };
+    win.__pcaHandleBack = () => {
+      if (isSettingsOpen) { setIsSettingsOpen(false); return true; }
+      if (isImportOpen) { setIsImportOpen(false); setReanalyzePgn(undefined); return true; }
+      if (isChessComOpen) { setIsChessComOpen(false); return true; }
+      if (isTrainingOpen) { setIsTrainingOpen(false); return true; }
+      if (activeTab === 'review' && variation) {
+        setVariationPlaying(false);
+        setVariation(null);
+        return true;
+      }
+      if (activeTab !== 'review') {
+        setActiveTab('review');
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete win.__pcaHandleBack;
+    };
+  }, [activeTab, isSettingsOpen, isImportOpen, isChessComOpen, isTrainingOpen, variation]);
 
   // T20: Refresh bündeln — Batch-Import triggert nicht pro Partie ein volles Re-Read
   const refreshTimerRef = useRef<number | null>(null);
@@ -247,6 +421,8 @@ export const App: React.FC = () => {
       refreshSoon();
     }
     setCurrentGame(savedGame);
+    persistLastOpenedGameId(savedGame.id);
+    setVariation(null);
     setCurrentPly(0);
     if (closeAfter) {
       setIsImportOpen(false);
@@ -257,7 +433,7 @@ export const App: React.FC = () => {
     // Automatically orient board to user's perspective
     // Phase 6: exakte Namenszuordnung (resolvePlayerColor) statt Substring —
     // fremde Partien mit ähnlichen Namen werden nicht falsch zugewiesen.
-    setIsFlipped(resolvePlayerColor(analyzedGame.white, analyzedGame.black, settings.playerName.trim()) === 'b');
+    setIsFlipped(resolvePlayerColor(analyzedGame.white, analyzedGame.black, settings.playerName.trim(), analyzedGame.site) === 'b');
   };
 
   // T16 + Phase 6: Pipeline-Driver — persistierte Jobs (chess.com UND Lichess,
@@ -270,7 +446,6 @@ export const App: React.FC = () => {
   const [pipelineTick, setPipelineTick] = useState(0);
   // Phase 6: aktiver Job je Driver-Lauf — die mark-Referenz wird mitgespeichert,
   // damit der Cleanup-Requeue auf der RICHTIGEN Plattform landet (chess.com/Lichess).
-  const pipelineJobRef = useRef<{ id: string; mark: PipelineMark } | null>(null);
   const refreshDataRef = useRef(refreshData);
   useEffect(() => {
     refreshDataRef.current = refreshData;
@@ -278,15 +453,20 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const kick = () => setPipelineTick((tick) => tick + 1);
+    const pause = () => setPipelinesPaused(true);
+    const resume = () => setPipelinesPaused(false);
     window.addEventListener('pca-pipeline-kick', kick);
-    return () => window.removeEventListener('pca-pipeline-kick', kick);
+    window.addEventListener('pca-pause-pipelines', pause);
+    window.addEventListener('pca-resume-pipelines', resume);
+    return () => { window.removeEventListener('pca-pipeline-kick', kick); window.removeEventListener('pca-pause-pipelines', pause); window.removeEventListener('pca-resume-pipelines', resume); };
   }, []);
 
   useEffect(() => {
     let cancelled = false;
+    let activeJob: { id: string; mark: PipelineMark } | null = null;
     const drive = async () => {
       const api = getElectron();
-      if (!api) return;
+      if (!api || pipelinesPaused || initialLoading || loadError) return;
       // Phase 6: beide Plattformen bedienen sich derselben Status-Maschine —
       // jeder claim/mark-Aufruf arbeitet auf seiner eigenen jobs.json (kein
       // geteilter Zustand). claimNextJob liefert null, wenn keine queued-Jobs
@@ -302,13 +482,28 @@ export const App: React.FC = () => {
             break; // IPC-Fehler — diese Plattform stilllegen, nächstes Event
           }
           if (!job) break;
-          if (cancelled) return;
-          pipelineJobRef.current = { id: job.id, mark: pipelineApi.markJob as PipelineMark };
+          if (cancelled) { await pipelineApi.markJob(job.id, { status: 'queued' }).catch(() => undefined); return; }
+          activeJob = { id: job.id, mark: pipelineApi.markJob as PipelineMark };
           try {
+            const existingIds = new Set(await api.db.getStableGameIds());
+            const { parsePgnMetadata } = await import('./utils/pgn');
             for (let index = job.cursor; index < job.games.length; index++) {
               if (cancelled) return; // Cleanup requeued den Job
               const entry = job.games[index];
+              const stableId = parsePgnMetadata(entry.pgn).id;
+              if (existingIds.has(stableId)) {
+                const existing = await api.db.getGame(stableId);
+                if (cancelled) return;
+                if (existing && isReliableGame(existing)) {
+                  await pipelineApi.markJob(job.id, { cursorSet: index + 1 });
+                  continue;
+                }
+              }
+              const { analyzePgnGame } = await import('./utils/analyzeGame');
+              if (cancelled) return;
               const analysis = await analyzePgnGame(entry.pgn, settings.engineDepth, undefined, () => cancelled);
+              if (cancelled) return;
+              if (entry.playedAt) analysis.playedAt = entry.playedAt;
               await api.db.saveGame(analysis);
               await pipelineApi.markJob(job.id, { savedDelta: 1, cursorSet: index + 1 });
             }
@@ -321,7 +516,7 @@ export const App: React.FC = () => {
               .catch(() => undefined);
             break; // kein Endlos-Retry — Retry-Aktion in den Einstellungen
           } finally {
-            pipelineJobRef.current = null;
+            activeJob = null;
           }
         }
       }
@@ -329,14 +524,14 @@ export const App: React.FC = () => {
     void drive();
     return () => {
       cancelled = true;
-      const active = pipelineJobRef.current;
+      const active = activeJob;
       if (active) {
         // Requeue nur aus 'analyzing' erlaubt (markJob-Guard) — fertige/failed Jobs unberührt.
         void active.mark(active.id, { status: 'queued' })?.catch(() => undefined);
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pipelineTick, settings.engineDepth]);
+  }, [pipelineTick, settings.engineDepth, pipelinesPaused, initialLoading, loadError]);
 
   const handleReanalyze = () => {
     if (!currentGame) return;
@@ -345,14 +540,27 @@ export const App: React.FC = () => {
   };
 
   // T18: Diagnostik → gefiltertes Training (Motiv/Eröffnung)
-  const [trainingFilter, setTrainingFilter] = useState<{ motif?: MissedIdea; opening?: string } | null>(null);
+  const [trainingFilter, setTrainingFilter] = useState<{ motif?: MissedIdea; openingFocus?: OpeningFocus; openingWindowMoves?: number; statisticsFilter?: StatisticsFilter } | null>(null);
+  const [openingTrainingFocus, setOpeningTrainingFocus] = useState<OpeningFocus | null>(null);
   const handleTrainMotif = (idea: MissedIdea) => {
-    setTrainingFilter({ motif: idea });
+    setTrainingFilter({ motif: idea, statisticsFilter });
     setActiveTab('training');
   };
-  const handleTrainOpening = (name: string) => {
-    setTrainingFilter({ opening: name });
+  const handleTrainOpeningErrors = (focus: OpeningFocus, windowMoves: number) => {
+    setTrainingFilter({ openingFocus: focus, openingWindowMoves: windowMoves, statisticsFilter });
     setActiveTab('training');
+  };
+  const handleTrainOpeningResponses = (focus: OpeningFocus) => {
+    setOpeningTrainingFocus(focus);
+    setActiveTab('openings');
+  };
+  const handleOpeningWindowChange = async (openingWindowMoves: number) => {
+    const api = getElectron();
+    if (!api) throw Error('Einstellungen sind nur in der Desktop-App verfügbar.');
+    const updated = await api.settings.save({ openingWindowMoves });
+    configureProfile(updated);
+    setSettings(updated);
+    setPlayerStats(null);
   };
 
   // Open game from archive (T18: startPly — Diagnose öffnet die Position VOR dem Fehler)
@@ -362,8 +570,10 @@ export const App: React.FC = () => {
       const fullGame = await api.db.getGame(id);
       if (fullGame) {
         setCurrentGame(fullGame);
+        persistLastOpenedGameId(fullGame.id);
+        setVariation(null); setVariationPlaying(false); setIsPlaying(false);
         setCurrentPly(startPly);
-        setIsFlipped(resolvePlayerColor(fullGame.white, fullGame.black, settings.playerName.trim()) === 'b');
+        setIsFlipped(resolvePlayerColor(fullGame.white, fullGame.black, settings.playerName.trim(), fullGame.site) === 'b');
         setActiveTab('review');
       }
     }
@@ -376,6 +586,7 @@ export const App: React.FC = () => {
       await api.db.deleteGame(id);
       if (currentGame?.id === id) {
         setCurrentGame(null);
+        persistLastOpenedGameId(null);
       }
       refreshData();
     }
@@ -386,6 +597,8 @@ export const App: React.FC = () => {
     const api = getElectron();
     if (api) {
       const updated = await api.settings.save(newSettings);
+      configureProfile(updated);
+      migrateProfileStorage(updated);
       setSettings(updated);
       sounds.enabled = updated.soundEnabled ?? true;
       refreshData();
@@ -394,11 +607,16 @@ export const App: React.FC = () => {
 
   // Current position on board
   const position = reviewPosition(currentGame, currentPly);
-  const currentFen = position.fen;
+  const branchPosition = activeVariation ? variationPosition(position.fen, activeVariation.line, activeVariation.cursor) : null;
+  const currentFen = branchPosition?.fen || position.fen;
+  const reviewHistory = [...(currentGame?.moves.slice(0, position.ply).map(move => move.uci) || []), ...(activeVariation?.line.slice(0, branchPosition?.cursor || 0) || [])];
+  const engineContext = `${currentGame?.id}|${reviewHistory.join(',')}`;
+
+  useEffect(() => { reviewEvaluationCache.current.clear(); }, [currentGame, settings.stockfishPath]);
 
   useEffect(() => {
     const api = getElectron();
-    if (!api || !currentGame) {
+    if (!api || !currentGame || activeTab !== 'review' || isSettingsOpen || isImportOpen || isChessComOpen || isTrainingOpen) {
       setLiveReview(null);
       setTopMovesPending(false);
       return;
@@ -408,14 +626,20 @@ export const App: React.FC = () => {
     // 250ms nach dem letzten Positionswechsel stellen (Coalescing), veraltete
     // Antworten verwerfen (cancelled).
     let cancelled = false;
+    const requestId = 'review-' + crypto.randomUUID();
     setLiveReview(null);
     setTopMovesPending(true);
     const timer = window.setTimeout(() => {
       if (cancelled) return;
       api.engine.evaluateFenMultiPv(currentGame.moves[0]?.fenBefore || currentFen, settings.engineDepth, 3,
-        currentGame.moves.slice(0, position.ply).map(move => move.uci), currentFen)
+        reviewHistory, currentFen, { requestId })
         .then(result => {
-          if (!cancelled) setLiveReview({ ...result, moves: result.moves || [], gameId: currentGame.id, fen: currentFen, requestedDepth: settings.engineDepth });
+          if (!cancelled) {
+            const value = { ...result, moves: result.moves || [], gameId: currentGame.id, fen: currentFen, requestedDepth: settings.engineDepth, contextKey: engineContext };
+            reviewEvaluationCache.current.set(`${settings.engineDepth}:${engineContext}`, value);
+            if (reviewEvaluationCache.current.size > 120) reviewEvaluationCache.current.delete(reviewEvaluationCache.current.keys().next().value!);
+            setLiveReview(value);
+          }
         })
         .catch(() => {
           if (!cancelled) setLiveReview(null);
@@ -428,36 +652,54 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
+      void api.engine.cancelRequest?.(requestId).catch(() => {});
     };
-  }, [currentFen, currentGame, settings.engineDepth]);
+  }, [currentFen, currentGame, engineContext, settings.engineDepth, activeTab, isSettingsOpen, isImportOpen, isChessComOpen, isTrainingOpen]);
 
   const currentMove = position.move;
-  const currentLive = matchingLiveReview(liveReview, currentGame?.id, currentFen, settings.engineDepth);
+  const currentLive = matchingLiveReview(liveReview, currentGame?.id, currentFen, settings.engineDepth, engineContext);
   const topMoves = legalReviewTopMoves(currentFen, currentLive);
   // Gate by position synchronously: no old list during the 250ms debounce window.
   const topMovesLoading = topMovesPending || Boolean(liveReview && !currentLive && liveReview.fen !== currentFen);
 
-  const lastMoveHighlight = currentMove
+  const lastMoveHighlight = branchPosition ? branchPosition.lastMove : currentMove
     ? {
         from: currentMove.from,
         to: currentMove.to,
-        quality: reviewBadgeQuality(currentMove),
+        quality: !!currentGame && isReliableGameMove(currentGame, currentMove) ? reviewBadgeQuality(currentMove) : undefined,
         engineQuality: currentMove.quality,
       }
     : null;
 
-  const currentPositionEval = currentLive || position.evaluation;
-  // Das Brett zeigt fenAfter. Der grüne Pfeil muss deshalb aus genau dieser
-  // Stellung stammen (nächster Zug), nicht aus evalBefore des letzten Zugs.
+  const currentPositionEval = currentLive || (branchPosition ? terminalEval(branchPosition.board) : position.evaluation);
+  // The green arrow reviews the move that just appeared with its quality badge.
+  // Current-position searches still drive the bar/Top 3, never this comparison.
+  const branchBefore = activeVariation && branchPosition && branchPosition.cursor > 0
+    ? variationPosition(position.fen, activeVariation.line, branchPosition.cursor - 1) : null;
+  const beforeContext = `${currentGame?.id}|${reviewHistory.slice(0, -1).join(',')}`;
+  const branchBeforeLive = branchBefore ? matchingLiveReview(reviewEvaluationCache.current.get(`${settings.engineDepth}:${beforeContext}`) || null,
+    currentGame?.id, branchBefore.fen, settings.engineDepth, beforeContext) : null;
+  const branchBeforeSaved = branchPosition?.cursor === 1 ? position.evaluation : undefined;
   const bestMoveArrow = currentGame && settings.showBestMoveArrows !== false
-    ? reviewBestArrow(currentFen, position.evaluation, currentLive)
+    ? branchBefore ? reviewBestArrow(branchBefore.fen,
+      isReliableEvaluation(branchBeforeSaved) ? branchBeforeSaved : undefined,
+      branchBeforeLive && isReliableEvaluation(branchBeforeLive) ? branchBeforeLive : null)
+      : reviewMoveBestArrow(currentMove)
     : null;
+  const reviewedStep = branchPosition?.lastMove;
+  const reviewedColor = reviewedStep?.color || currentMove?.color;
+  const bestArrowLabel = `Engine-Bestzug zu ${reviewedStep?.number || currentMove?.moveNumber}${reviewedColor === 'b' ? '...' : '.'} ${reviewedStep?.san || currentMove?.san} · ${reviewedColor === 'b' ? 'Schwarz' : 'Weiß'}`;
   const threatArrows = currentGame && settings.showThreatArrows !== false
     ? threatenedPieceArrows(currentFen)
     : [];
-  const captures = currentGame ? capturedMaterial(currentGame.moves, currentPly) : null;
+  const captures = currentGame ? activeVariation ? capturedMaterialAfterLine(currentGame.moves, currentPly, position.fen, activeVariation.line.slice(0, branchPosition?.cursor || 0)) : capturedMaterial(currentGame.moves, currentPly) : null;
   const currentScoreCp = currentPositionEval?.scoreCp || 0;
   const currentMate = currentPositionEval?.mate;
+  const canUseAiCoach =
+    typeof window !== 'undefined' &&
+    Boolean(window.electronAPI?.aiCoach) &&
+    !window.electronAPI?.isMobile &&
+    !isCompactViewport;
 
   return (
     <div className="app-container">
@@ -465,7 +707,7 @@ export const App: React.FC = () => {
       <header className="top-nav">
         <div className="brand-section">
           <div className="brand-title">
-            <Crown size={22} color="#81b64c" />
+            <img src="./app-icon.png" alt="" className="brand-logo-img" width={26} height={26} />
             <span>Chess Analyzer</span>
           </div>
           <span className="brand-badge">{settings.playerName}</span>
@@ -525,85 +767,212 @@ export const App: React.FC = () => {
             </span>
           </div>
 
-          <button className="btn-primary" onClick={() => setIsImportOpen(true)} style={{ padding: '7px 14px' }}>
-            <Plus size={16} />
-            <span>PGN analysieren</span>
-          </button>
+          {(activeTab === 'review' || activeTab === 'archive') && (
+            <button className="btn-primary" onClick={() => setIsImportOpen(true)} style={{ padding: '7px 14px' }}>
+              <Plus size={16} />
+              <span>Neue Partie laden</span>
+            </button>
+          )}
 
           <button className="btn-icon" onClick={() => setIsSettingsOpen(true)} title="Einstellungen">
             <SettingsIcon size={18} />
           </button>
         </div>
       </header>
+      <StorageStatus />
+      {profileError && <div className="storage-status" role="alert">{profileError}</div>}
 
       {/* Main Content Workspace */}
-      <main className="workspace">
+      <main className="workspace" data-active-tab={activeTab}>
         <ErrorBoundary key={activeTab}>
+        <Suspense fallback={<LoadingView />}>
         {activeTab === 'review' && (
-          currentGame ? (
+          !currentGame && initialLoading ? <LoadingView>Archiv wird geladen …</LoadingView> : !currentGame && loadError ? <div role="alert"><p>{loadError}</p><button className="btn-secondary" onClick={() => void refreshData()}>Erneut versuchen</button></div> : currentGame ? (
             <div className="review-layout">
+              {isCompactViewport && (
+                <>
+                  <div className="review-horizontal-eval">
+                    <EvalBar
+                      orientation="horizontal"
+                      resetKey={currentGame.id}
+                      scoreCp={currentScoreCp}
+                      mate={currentMate}
+                      isFlipped={isFlipped}
+                      unavailable={!currentPositionEval}
+                    />
+                  </div>
+                  <div className="review-mobile-eval-chart">
+                    <EvalChart
+                      moves={currentGame.moves}
+                      currentPly={currentPly}
+                      onSelectPly={selectGamePly}
+                      compact
+                    />
+                  </div>
+                </>
+              )}
               {/* Left Board Column */}
               <div className="board-column">
-                <EvalBar
-                  scoreCp={currentScoreCp}
-                  mate={currentMate}
-                  isFlipped={isFlipped}
-                />
                 <div className="board-stage">
-                  <div className="board-player-label board-player-top">
-                    <strong>{isFlipped ? currentGame.white : currentGame.black}</strong>
-                    <span>{isFlipped ? 'Weiß' : 'Schwarz'}</span>
+                  <div className="board-player-row board-player-top">
+                    <div className="board-player-label">
+                      <strong>{isFlipped ? currentGame.white : currentGame.black}</strong>
+                      {(currentFen.split(' ')[1] === 'b' ? 'b' : 'w') === (isFlipped ? 'w' : 'b') ? (
+                        <span className={`turn-indicator-pill is-compact ${isFlipped ? 'is-white' : 'is-black'}`}>
+                          <i className="turn-indicator-swatch" aria-hidden="true" />
+                          {isFlipped ? 'Weiß' : 'Schwarz'} am Zug
+                        </span>
+                      ) : (
+                        <span>{isFlipped ? 'Weiß' : 'Schwarz'}</span>
+                      )}
+                    </div>
+                    {captures && <CapturedPieces color={isFlipped ? 'w' : 'b'} pieces={isFlipped ? captures.byWhite : captures.byBlack} lead={isFlipped ? captures.whiteLead : captures.blackLead} />}
                   </div>
-                  {captures && <CapturedPieces color={isFlipped ? 'w' : 'b'} pieces={isFlipped ? captures.byWhite : captures.byBlack} lead={isFlipped ? captures.whiteLead : captures.blackLead} />}
-                  <Chessboard
-                    fen={currentFen}
-                    isFlipped={isFlipped}
-                    lastMove={lastMoveHighlight}
-                    bestMoveArrow={bestMoveArrow}
-                    threatArrows={threatArrows}
-                    interactive={false}
-                  />
-                  <div className="board-player-label board-player-bottom">
-                    <strong>{isFlipped ? currentGame.black : currentGame.white}</strong>
-                    <span>{isFlipped ? 'Schwarz' : 'Weiß'}</span>
+                  <div className="board-play-area">
+                    {!isCompactViewport && (
+                      <EvalBar
+                        orientation="vertical"
+                        resetKey={currentGame.id}
+                        scoreCp={currentScoreCp}
+                        mate={currentMate}
+                        isFlipped={isFlipped}
+                        unavailable={!currentPositionEval}
+                      />
+                    )}
+                    <Chessboard
+                      fen={currentFen}
+                      isFlipped={isFlipped}
+                      lastMove={lastMoveHighlight}
+                      bestMoveArrow={bestMoveArrow}
+                      threatArrows={threatArrows}
+                      interactive={true}
+                      onMove={move => {
+                        if (!currentGame) return;
+                        const base = activeVariation || { gameId: currentGame.id, anchorPly: position.ply, returnPly: currentPly, line: [], cursor: 0, label: 'Eigene Variante' };
+                        const next = appendVariation(position.fen, base, move.from + move.to + (move.promotion || ''));
+                        if (next) { setIsPlaying(false); setVariationPlaying(false); setVariation(next); }
+                      }}
+                    />
                   </div>
-                  {captures && <CapturedPieces color={isFlipped ? 'b' : 'w'} pieces={isFlipped ? captures.byBlack : captures.byWhite} lead={isFlipped ? captures.blackLead : captures.whiteLead} />}
+                  <div className="board-player-row board-player-bottom">
+                    <div className="board-player-label">
+                      <strong>{isFlipped ? currentGame.black : currentGame.white}</strong>
+                      {(currentFen.split(' ')[1] === 'b' ? 'b' : 'w') === (isFlipped ? 'b' : 'w') ? (
+                        <span className={`turn-indicator-pill is-compact ${isFlipped ? 'is-black' : 'is-white'}`}>
+                          <i className="turn-indicator-swatch" aria-hidden="true" />
+                          {isFlipped ? 'Schwarz' : 'Weiß'} am Zug
+                        </span>
+                      ) : (
+                        <span>{isFlipped ? 'Schwarz' : 'Weiß'}</span>
+                      )}
+                    </div>
+                    {captures && <CapturedPieces color={isFlipped ? 'b' : 'w'} pieces={isFlipped ? captures.byBlack : captures.byWhite} lead={isFlipped ? captures.blackLead : captures.whiteLead} />}
+                  </div>
                   {(bestMoveArrow || threatArrows.length > 0) && (
                     <div className="board-arrow-legend" aria-label="Bedeutung der Pfeile">
-                      {bestMoveArrow && <span><i className="board-arrow-legend-green" aria-hidden="true" /> Bester nächster Zug für {position.turn === 'w' ? 'Weiß' : 'Schwarz'}</span>}
+                      {bestMoveArrow && <span title="Beste Möglichkeit für den gerade gespielten Zug. Der Pfeil bezieht sich auf die Stellung vor diesem Zug."><i className="board-arrow-legend-green" aria-hidden="true" /> {bestArrowLabel}</span>}
                       {threatArrows.length > 0 && <span title="Legale mögliche Schläge des Gegners und Schachgebote; keine Behauptung einer erzwungenen Variante."><i className="board-arrow-legend-orange" aria-hidden="true" /> Mögliche gegnerische Bedrohung</span>}
                     </div>
                   )}
                 </div>
               </div>
 
-              <div className="right-side-column">
-                <div className="review-tools-column">
-                  <TopMovesPanel
-                    fen={currentFen}
-                    topMoves={topMoves}
-                    isLoading={topMovesLoading}
-                    depth={currentLive?.actualDepth || settings.engineDepth}
-                    currentEvalCp={currentScoreCp}
-                    currentEvalMate={currentMate}
-                  />
-                  <EvalChart
-                    moves={currentGame.moves}
+              <div className={`right-side-column ${isAiCoachOpen && canUseAiCoach ? 'is-ai-coach-mode' : ''}`}>
+                <ReviewVariationPanel variation={activeVariation} anchorFen={position.fen}
+                  onCursor={cursor => { setVariationPlaying(false); setVariation(previous => previous ? { ...previous, cursor } : null); }}
+                  onReturn={() => { setVariationPlaying(false); if (activeVariation) setCurrentPly(activeVariation.returnPly ?? activeVariation.anchorPly); setVariation(null); }} playing={variationPlaying}
+                  onTogglePlay={() => { if (activeVariation?.cursor === activeVariation?.line.length) setVariation(previous => previous ? { ...previous, cursor: 0 } : null); setVariationPlaying(playing => !playing); }} />
+                {isAiCoachOpen && canUseAiCoach ? (
+                  <AiCoachPanel
+                    game={currentGame}
                     currentPly={currentPly}
-                    onSelectPly={(ply) => setCurrentPly(ply)}
+                    anchorPly={aiCoachAnchorPly}
+                    currentFen={currentFen}
+                    targetPlayer={settings.playerName}
+                    autoStartToken={aiCoachStartToken}
+                    onBackToMainReview={() => setIsAiCoachOpen(false)}
+                    onSelectPly={selectGamePly}
+                    onReanchorToPly={nextPly => {
+                      setAiCoachAnchorPly(nextPly);
+                      setAiCoachStartToken(token => token + 1);
+                    }}
+                    onFlipBoard={() => setIsFlipped((f) => !f)}
+                    onExplore={exploreLine}
                   />
-                </div>
-                <ReviewPanel
-                  game={currentGame}
-                  targetPlayer={settings.playerName}
-                  currentPly={currentPly}
-                  onSelectPly={(ply) => setCurrentPly(ply)}
-                  onFlipBoard={() => setIsFlipped((f) => !f)}
-                  onStartTraining={() => setIsTrainingOpen(true)}
-                  isPlaying={isPlaying}
-                  onTogglePlay={() => setIsPlaying((p) => !p)}
-                  onReanalyze={handleReanalyze}
-                />
+                ) : (
+                  <>
+                    {!isCompactViewport && (
+                      <div className="review-tools-column review-tools-desktop">
+                        <TopMovesPanel
+                          fen={currentFen}
+                          topMoves={topMoves}
+                          isLoading={topMovesLoading}
+                          depth={currentLive?.actualDepth ?? currentLive?.depth ?? 0}
+                          provisional={!!currentPositionEval && !isReliableEvaluation(currentPositionEval)}
+                          evaluationAvailable={!!currentPositionEval}
+                          currentEvalCp={currentScoreCp}
+                          currentEvalMate={currentMate}
+                          onPlayLine={line => exploreLine(currentPly, [...(activeVariation?.line.slice(0, branchPosition?.cursor || 0) || []), ...line], 'Enginevariante', false, (branchPosition?.cursor || 0) + 1)}
+                        />
+                        {!activeVariation && <EvalChart
+                          moves={currentGame.moves}
+                          currentPly={currentPly}
+                          onSelectPly={selectGamePly}
+                        />}
+                      </div>
+                    )}
+                    <ReviewPanel
+                      game={currentGame}
+                      targetPlayer={settings.playerName}
+                      currentPly={currentPly}
+                      onSelectPly={selectGamePly}
+                      onExplore={exploreLine}
+                      onFlipBoard={() => setIsFlipped((f) => !f)}
+                      onStartTraining={() => setIsTrainingOpen(true)}
+                      isPlaying={isPlaying}
+                      onTogglePlay={() => { if (activeVariation) setCurrentPly(activeVariation.returnPly ?? activeVariation.anchorPly); setVariation(null); setVariationPlaying(false); setIsPlaying((p) => !p); }}
+                      onReanalyze={handleReanalyze}
+                      onAskAiCoach={canUseAiCoach ? () => {
+                        setAiCoachAnchorPly(currentPly);
+                        setIsAiCoachOpen(true);
+                        setAiCoachStartToken(token => token + 1);
+                      } : undefined}
+                      onToggleAiCoach={canUseAiCoach ? () => {
+                        if (isAiCoachOpen) {
+                          setIsAiCoachOpen(false);
+                        } else {
+                          setAiCoachAnchorPly(currentPly);
+                          setIsAiCoachOpen(true);
+                          setAiCoachStartToken(token => token + 1);
+                        }
+                      } : undefined}
+                      isAiCoachOpen={isAiCoachOpen}
+                      isCompactLayout={isCompactViewport}
+                      topMovesNode={
+                        <TopMovesPanel
+                          fen={currentFen}
+                          topMoves={topMoves}
+                          isLoading={topMovesLoading}
+                          depth={currentLive?.actualDepth ?? currentLive?.depth ?? 0}
+                          provisional={!!currentPositionEval && !isReliableEvaluation(currentPositionEval)}
+                          evaluationAvailable={!!currentPositionEval}
+                          currentEvalCp={currentScoreCp}
+                          currentEvalMate={currentMate}
+                          onPlayLine={line => exploreLine(currentPly, [...(activeVariation?.line.slice(0, branchPosition?.cursor || 0) || []), ...line], 'Enginevariante', false, (branchPosition?.cursor || 0) + 1)}
+                        />
+                      }
+                      evalChartNode={
+                        !activeVariation ? (
+                          <EvalChart
+                            moves={currentGame.moves}
+                            currentPly={currentPly}
+                            onSelectPly={selectGamePly}
+                          />
+                        ) : null
+                      }
+                    />
+                  </>
+                )}
               </div>
             </div>
           ) : (
@@ -617,11 +986,13 @@ export const App: React.FC = () => {
                 color: '#a8a6a0',
               }}
             >
-              <Crown size={64} color="#81b64c" style={{ marginBottom: '16px' }} />
+              <img src="./app-icon.png" alt="" width={72} height={72} style={{ marginBottom: '16px', borderRadius: '16px', boxShadow: '0 8px 24px rgba(0,0,0,0.5)' }} />
               <h2 style={{ color: '#ffffff', marginBottom: '8px' }}>Willkommen beim Personal Chess Analyzer</h2>
               <p style={{ maxWidth: '440px', textAlign: 'center', lineHeight: '1.5', marginBottom: '20px' }}>
-                Füge dein PGN aus einer Partie von chess.com oder Lichess ein, um die Partie vollautomatisch mit Stockfish im chess.com-Stil auswerten zu lassen.
+                Hinterlege deine Chess.com- und Lichess-Namen in den Einstellungen. So erkennt die App deine Züge und erstellt passende Fehlerkarten. Du kannst auch direkt eine PGN importieren.
               </p>
+              <button className="btn-secondary" onClick={() => setIsSettingsOpen(true)} style={{ marginBottom: '12px' }}>Konten und Engine einrichten</button>
+              {!engineStatus.installed && <p style={{ maxWidth: '440px', textAlign: 'center', marginBottom: '12px' }}>Stockfish fehlt. Wähle in den Einstellungen die Engine-Datei, bevor du analysierst.</p>}
               <button className="btn-primary" onClick={() => setIsImportOpen(true)} style={{ padding: '12px 24px' }}>
                 <Plus size={18} />
                 <span>Erste Partie importieren</span>
@@ -643,37 +1014,48 @@ export const App: React.FC = () => {
           />
         )}
 
-        {activeTab === 'analytics' && (
+        {activeTab === 'analytics' && <div className="analytics-page">
+          <StatisticsFilters filter={statisticsFilter} busy={statsLoading} onChange={value => { setStatisticsFilter(value); setPlayerStats(null); }} />
+          {statsLoading || initialLoading || (!playerStats && !statsError) ? <LoadingView>Fehler-Diagnostik wird berechnet …</LoadingView> : statsError ? <div role="alert">{statsError}</div> : (
           <AnalyticsDashboard
             stats={playerStats}
             targetPlayer={settings.playerName}
             onOpenGameAt={(gameId, ply) => void handleOpenGame(gameId, ply)}
             onTrainMotif={handleTrainMotif}
-            onTrainOpening={handleTrainOpening}
+            onOpeningErrors={handleTrainOpeningErrors}
+            onOpeningResponses={handleTrainOpeningResponses}
+            onOpeningWindowChange={handleOpeningWindowChange}
           />
-        )}
+        )}</div>}
 
         {activeTab === 'training' && (
           <TrainingDeckView
             games={trainingGames}
             targetPlayer={settings.playerName}
             motifFilter={trainingFilter?.motif ?? null}
-            openingFilter={trainingFilter?.opening ?? null}
+            openingFocus={trainingFilter?.openingFocus ?? null}
+            openingWindowMoves={trainingFilter?.openingWindowMoves}
+            statisticsFilter={trainingFilter?.statisticsFilter}
             onClearFilter={() => setTrainingFilter(null)}
+            onOpenGameAt={(gameId, ply) => void handleOpenGame(gameId, ply)}
           />
         )}
 
-        {activeTab === 'openings' && <OpeningTrainerView targetPlayer={settings.playerName} />}
+        {activeTab === 'openings' && <OpeningTrainerView targetPlayer={settings.playerName} focus={openingTrainingFocus}
+          depth={settings.engineDepth} onClearFocus={() => setOpeningTrainingFocus(null)} />}
+        </Suspense>
         </ErrorBoundary>
       </main>
 
       {/* Modals */}
+      <Suspense fallback={null}>
       {isImportOpen && (
         <PgnImportModal
           initialPgn={reanalyzePgn}
           onClose={() => { setIsImportOpen(false); setReanalyzePgn(undefined); }}
           onAnalysisComplete={handleAnalysisComplete}
-          defaultPlayerName={settings.playerName}
+          onOpenExistingGame={handleOpenGame}
+          defaultPlayerName={settings.chessComUsername || settings.playerName}
           defaultDepth={settings.engineDepth}
         />
       )}
@@ -688,12 +1070,13 @@ export const App: React.FC = () => {
 
       {isChessComOpen && (
         <ChessComImportModal
-          playerName={settings.playerName}
+          playerName={settings.chessComUsername || settings.playerName}
           depth={settings.engineDepth}
           onClose={() => setIsChessComOpen(false)}
           onGamesSaved={(lastGame) => {
             if (lastGame) {
               setCurrentGame(lastGame);
+              persistLastOpenedGameId(lastGame.id);
               setCurrentPly(0);
             }
             refreshData();
@@ -715,6 +1098,7 @@ export const App: React.FC = () => {
           }}
         />
       )}
+      </Suspense>
     </div>
   );
 };

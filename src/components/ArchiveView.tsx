@@ -38,10 +38,10 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
     return () => { scanEpoch.current++; };
   }, [targetPlayer]);
   const ownBrilliants = (game: ArchiveItem) => {
-    const color = resolvePlayerColor(game.white, game.black, targetPlayer);
+    const color = resolvePlayerColor(game.white, game.black, targetPlayer, game.site);
     return color ? (game.brilliantMoves || []).filter(move => move.color === color) : [];
   };
-  const unchecked = games.filter(game => resolvePlayerColor(game.white, game.black, targetPlayer) && needsBrilliantScan(game, engineDepth));
+  const unchecked = games.filter(game => resolvePlayerColor(game.white, game.black, targetPlayer, game.site) && needsBrilliantScan(game, engineDepth));
   const totalBrilliant = games.reduce((sum, game) => sum + ownBrilliants(game).length, 0);
   const scanArchive = async () => {
     const api = window.electronAPI;
@@ -50,13 +50,18 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
     setScanning(true);
     let saved = 0;
     try {
-      for (const item of unchecked) {
+      for (const [index, item] of unchecked.entries()) {
         if (epoch !== scanEpoch.current) return;
-        setScanMessage(`Prüfe Partie ${saved + 1} von ${unchecked.length} …`);
+        setScanMessage(`Prüfe Partie ${index + 1} von ${unchecked.length} …`);
         const game = await api.db.getGame(item.id);
         if (!game) continue;
-        const checked = await scanBrilliantMoves(game, api.engine, engineDepth, () => epoch !== scanEpoch.current);
+        const checked = await scanBrilliantMoves(game, api.engine, engineDepth, () => epoch !== scanEpoch.current,
+          (current, total) => { if (epoch === scanEpoch.current) setScanMessage(`Partie ${index + 1} von ${unchecked.length} · Figurenopfer ${current} von ${total}`); });
         if (epoch !== scanEpoch.current) return;
+        const latest = await api.db.getGame(item.id);
+        if (epoch !== scanEpoch.current) return;
+        // Don't recreate a deleted game or replace a concurrently reanalysed game.
+        if (!latest || latest.pgn !== game.pgn || JSON.stringify(latest.moves) !== JSON.stringify(game.moves)) continue;
         await api.db.saveGame(checked);
         saved++;
       }
@@ -80,9 +85,9 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
     if (!matchesSearch) return false;
 
     if (filterResult === 'all') return true;
-    // T13: exakter Resolver — Substring-Match würde 'PlayerA' mit
-    // 'PlayerOther' verwechseln; ohne eigenen Spieler keine Farbannahme.
-    const userColor = resolvePlayerColor(g.white, g.black, targetPlayer);
+    // T13: exakter Resolver — Substring-Match würde 'SpielerA' mit
+    // 'SpielerA2' verwechseln; ohne eigenen Spieler keine Farbannahme.
+    const userColor = resolvePlayerColor(g.white, g.black, targetPlayer, g.site);
 
     if (filterResult === 'win') {
       return (g.result === '1-0' && userColor === 'w') || (g.result === '0-1' && userColor === 'b');
@@ -97,9 +102,10 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
   });
 
   return (
-    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
+    <div className="archive-view" style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
       {/* Top Controls */}
       <div
+        className="archive-top-controls"
         style={{
           display: 'flex',
           justifyContent: 'space-between',
@@ -110,7 +116,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
         }}
       >
         {/* Search */}
-        <div style={{ position: 'relative', flex: 1, maxWidth: '400px' }}>
+        <div className="archive-search-box" style={{ position: 'relative', flex: 1, maxWidth: '400px' }}>
           <Search
             size={18}
             color="#a8a6a0"
@@ -134,7 +140,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
         </div>
 
         {/* Filter Pills */}
-        <div style={{ display: 'flex', gap: '8px' }}>
+        <div className="archive-filter-pills" style={{ display: 'flex', gap: '8px' }}>
           {(['all', 'win', 'loss', 'draw'] as const).map((mode) => (
             <button
               key={mode}
@@ -150,15 +156,17 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
           ))}
         </div>
 
-        <button className="btn-secondary" onClick={onChessComImport} style={{ padding: '8px 16px' }} title="Alle neuen Partien des Monats von chess.com laden">
-          <CloudDownload size={16} />
-          <span>Neue chess.com-Partien</span>
-        </button>
+        <div className="archive-actions-row" style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+          <button className="btn-secondary" disabled={scanning} onClick={onChessComImport} style={{ padding: '8px 16px' }} title="Alle neuen Partien des Monats von chess.com laden">
+            <CloudDownload size={16} />
+            <span>Neue chess.com-Partien</span>
+          </button>
 
-        <button className="btn-primary" onClick={onNewImport} style={{ padding: '8px 16px' }}>
-          <Plus size={16} />
-          <span>PGN importieren</span>
-        </button>
+          <button className="btn-primary" disabled={scanning} onClick={onNewImport} style={{ padding: '8px 16px' }}>
+            <Plus size={16} />
+            <span>Partien laden</span>
+          </button>
+        </div>
       </div>
 
       <div className="archive-highlights-bar">
@@ -171,6 +179,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
 
       {/* Games Table */}
       <div
+        className="archive-table-container"
         style={{
           flex: 1,
           backgroundColor: '#1c1b18',
@@ -192,24 +201,24 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
             </button>}
           </div>
         ) : (
-          <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.88rem' }}>
+          <table className="archive-table" style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.88rem' }}>
             <thead>
-              <tr style={{ borderBottom: '1px solid #2b2922', color: '#a8a6a0', fontSize: '0.78rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                <th style={{ padding: '14px 18px' }}>Datum</th>
-                <th style={{ padding: '14px 18px' }}>Partie</th>
-                <th style={{ padding: '14px 18px' }}>Eröffnung</th>
-                <th style={{ padding: '14px 18px' }}>Ergebnis</th>
-                <th style={{ padding: '14px 18px' }}>Genauigkeit</th>
-                <th style={{ padding: '14px 18px' }}>Eigene Patzer</th>
-                <th style={{ padding: '14px 18px' }}>Eigene brillante Züge</th>
-                <th style={{ padding: '14px 18px', textAlign: 'right' }}>Aktionen</th>
+              <tr style={{ borderBottom: '1px solid #2b2922', color: '#a8a6a0', fontSize: '0.76rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                <th style={{ padding: '10px 12px' }}>Datum</th>
+                <th style={{ padding: '10px 12px' }}>Partie</th>
+                <th style={{ padding: '10px 12px' }}>Eröffnung</th>
+                <th style={{ padding: '10px 12px' }}>Ergebnis</th>
+                <th style={{ padding: '10px 12px' }}>Genauigkeit</th>
+                <th style={{ padding: '10px 12px' }}>Eigene Patzer</th>
+                <th style={{ padding: '10px 12px' }}>Eigene brillante Züge</th>
+                <th style={{ padding: '10px 12px', textAlign: 'right' }}>Aktionen</th>
               </tr>
             </thead>
             <tbody>
               {filteredGames.map((game) => {
                 // T13: exakter Resolver; bei fremden Partien (Spieler nicht
                 // beteiligt) ehrlich "–" statt der falschen Farb-Accuracy.
-                const userColor = resolvePlayerColor(game.white, game.black, targetPlayer);
+                const userColor = resolvePlayerColor(game.white, game.black, targetPlayer, game.site);
                 const brilliants = ownBrilliants(game);
                 const playerAcc = userColor === 'w' ? game.accuracyWhite : game.accuracyBlack;
                 const isDraw = game.result === '1/2-1/2';
@@ -227,78 +236,80 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                     onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
                     onClick={() => onOpenGame(game.id)}
                   >
-                    <td style={{ padding: '14px 18px', color: '#a8a6a0', fontSize: '0.82rem' }}>
+                    <td data-label="Datum" style={{ padding: '9px 12px', color: '#a8a6a0', fontSize: '0.8rem' }}>
                       {game.date}
+                      {game.analysisPartial && <small className="analysis-warning">Analyse unvollständig</small>}
                     </td>
 
-                    <td style={{ padding: '14px 18px' }}>
-                      <div style={{ fontWeight: 600, color: '#ffffff', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <td data-label="Partie" style={{ padding: '9px 12px' }}>
+                      <div style={{ fontWeight: 600, color: '#ffffff', display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
                         <span>{game.white}</span>
                         <span style={{ color: '#7d7b74' }}>vs</span>
                         <span>{game.black}</span>
                       </div>
                     </td>
 
-                    <td style={{ padding: '14px 18px', color: '#cbc9c4' }}>
+                    <td data-label="Eröffnung" style={{ padding: '9px 12px', color: '#cbc9c4' }}>
                       <div style={{ fontWeight: 600 }}>{game.openingName}</div>
                       <div style={{ fontSize: '0.75rem', color: '#81b64c' }}>{game.eco}</div>
                     </td>
 
-                    <td style={{ padding: '14px 18px' }}>
+                    <td data-label="Ergebnis" style={{ padding: '9px 12px' }}>
                       <span
                         style={{
                           display: 'inline-flex',
                           alignItems: 'center',
                           gap: '4px',
-                          padding: '3px 8px',
+                          padding: '2px 7px',
                           borderRadius: '6px',
-                          fontSize: '0.8rem',
+                          fontSize: '0.78rem',
                           fontWeight: 700,
                           backgroundColor: isDraw ? 'rgba(213, 164, 80, 0.15)' : isWin ? 'rgba(129, 182, 76, 0.15)' : 'rgba(202, 52, 49, 0.15)',
                           color: isDraw ? '#d5a450' : isWin ? '#81b64c' : '#ff7b78',
                         }}
                       >
-                        {isWin && <Trophy size={13} />}
+                        {isWin && <Trophy size={12} />}
                         {game.result}
                       </span>
                     </td>
 
-                    <td style={{ padding: '14px 18px' }}>
+                    <td data-label="Genauigkeit" style={{ padding: '9px 12px' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <span style={{ fontWeight: 800, color: '#81b64c' }}>{userColor ? `${playerAcc}%` : '–'}</span>
-                        <div style={{ width: '50px', height: '4px', background: '#2e2b24', borderRadius: '2px', overflow: 'hidden' }}>
-                          <div style={{ height: '100%', background: '#81b64c', width: `${userColor ? playerAcc : 0}%` }} />
+                        <span style={{ fontWeight: 800, color: '#81b64c' }}>{userColor && !game.analysisPartial ? `${playerAcc}%` : '–'}</span>
+                        <div className="archive-acc-bar" style={{ width: '50px', height: '4px', background: '#2e2b24', borderRadius: '2px', overflow: 'hidden' }}>
+                          <div style={{ height: '100%', background: '#81b64c', width: `${userColor && !game.analysisPartial ? playerAcc : 0}%` }} />
                         </div>
                       </div>
                     </td>
 
-                    <td style={{ padding: '14px 18px' }}>
+                    <td data-label="Patzer" style={{ padding: '9px 12px' }}>
                       <span style={{ color: game.blunderCount > 0 ? '#ca3431' : '#81b64c', fontWeight: 700 }}>
-                        {userColor ? game.blunderCount : '–'}
+                        {userColor && !game.analysisPartial ? game.blunderCount : '–'}
                       </span>
                     </td>
 
-                    <td className="archive-brilliant-cell" onClick={event => event.stopPropagation()}>
+                    <td data-label="Brillant" className="archive-brilliant-cell" onClick={event => event.stopPropagation()}>
                       {brilliants.length ? <div className="archive-brilliant-links"><span className="archive-brilliant-count"><QualityBadge quality="brilliant" />{brilliants.length}</span>{brilliants.map(move => <button type="button" className="archive-brilliant-move" key={move.ply} onClick={() => onOpenGame(game.id, move.ply)} title={`Brillanten Zug ${move.moveNumber}${move.color === 'b' ? '…' : '.'} ${move.san} öffnen`}>{move.moveNumber}{move.color === 'b' ? '…' : '.'} {move.san}</button>)}</div> : <span title={userColor && needsBrilliantScan(game, engineDepth) ? 'Noch nicht vollständig auf brillante Züge geprüft' : undefined}>{userColor && !needsBrilliantScan(game, engineDepth) ? '0' : '–'}</span>}
                     </td>
 
-                    <td style={{ padding: '14px 18px', textAlign: 'right' }}>
+                    <td data-label="Aktionen" className="archive-actions-cell" style={{ padding: '9px 12px', textAlign: 'right' }}>
                       <div style={{ display: 'inline-flex', gap: '6px' }} onClick={(e) => e.stopPropagation()}>
                         <button
-                          className="btn-icon"
+                          className="btn-icon archive-open-btn"
                           onClick={() => onOpenGame(game.id)}
                           title="Partie öffnen"
                         >
                           <ChevronRight size={16} />
                         </button>
                         <button
-                          className="btn-icon"
+                          className="btn-icon archive-delete-btn"
                           onClick={() => {
                             if (window.confirm(`Partie ${game.white} vs. ${game.black} wirklich löschen?`)) {
                               onDeleteGame(game.id);
                             }
                           }}
                           title="Löschen"
+                          disabled={scanning}
                         >
                           <Trash2 size={16} color="#ff7b78" />
                         </button>

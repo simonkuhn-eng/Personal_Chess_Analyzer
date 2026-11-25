@@ -1,7 +1,10 @@
+import { readLearningItem, writeLearningItem } from './learningStorage';
+import { profileNamespace } from './profile';
 import { Chess, type Square } from 'chess.js';
 import { REPERTOIRE_LINES, type RepertoireLine } from '../data/repertoire';
 import { OPENING_CATALOG, getOpeningCatalogEntry, loadOpeningSelections, normalizedOpeningSearch, type OpeningCatalogEntry } from './openingCatalog';
 import { isDue, type ReviewStore } from './reviews';
+import type { OpeningFocus } from '../types/chess';
 
 export interface OpeningBranch {
   id: string;
@@ -23,11 +26,14 @@ export interface OpeningRepertoire {
   entryIds: string[];
   searchText: string;
   curated: boolean;
+  source?: 'catalog' | 'engine';
+  focus?: OpeningFocus;
 }
 
 const MAX_CATALOG_PLY = 20;
 const MIN_OWN_MOVES = 4;
 const MAX_CATALOG_BRANCHES = 12;
+export const MAX_RESPONSE_PLY = 64;
 
 export function playOpeningMove(chess: Chess, uci: string) {
   return chess.move({ from: uci.slice(0, 2) as Square, to: uci.slice(2, 4) as Square, promotion: uci[4] });
@@ -65,10 +71,10 @@ interface TreeNode {
 /** A fixed response policy for the learner; only the opponent's replies vary.
  * Short ECO labels are prefixes, never separate one-move exercises.
  */
-function catalogBranches(entries: OpeningCatalogEntry[], color: 'w' | 'b'): OpeningBranch[] {
+function catalogBranches(entries: OpeningCatalogEntry[], color: 'w' | 'b', maxPly = MAX_CATALOG_PLY): OpeningBranch[] {
   const root: TreeNode = { children: new Map(), count: 0 };
   for (const entry of entries) {
-    const moves = entry.movesUci.slice(0, MAX_CATALOG_PLY);
+    const moves = entry.movesUci.slice(0, maxPly);
     if (openingOwnMoveCount(moves, color) < MIN_OWN_MOVES) continue;
     let node = root;
     node.count++;
@@ -149,9 +155,11 @@ export const OPENING_REPERTOIRES = buildRepertoires();
 const repertoireById = new Map(OPENING_REPERTOIRES.map(repertoire => [repertoire.id, repertoire]));
 const repertoireByEntry = new Map(OPENING_REPERTOIRES.flatMap(repertoire => repertoire.entryIds.map(id => [id, repertoire] as const)));
 
-export function getOpeningRepertoire(id: string): OpeningRepertoire | undefined { return repertoireById.get(id); }
+export function getOpeningRepertoire(id: string, player?: string): OpeningRepertoire | undefined {
+  return repertoireById.get(id) || (player ? loadResponseRepertoires(player).find(item => item.id === id) : undefined);
+}
 
-export function searchOpeningRepertoires(query: string): OpeningRepertoire[] {
+export function searchOpeningRepertoires(query: string, player?: string): OpeningRepertoire[] {
   const normalized = normalizedOpeningSearch(query).replaceAll('slawisch', 'slav').replaceAll('sizilianisch', 'sicilian').replaceAll('franzosisch', 'french').replaceAll('italienisch', 'italian').replaceAll('spanisch', 'spanish').replaceAll('konigsindisch', 'king s indian').replaceAll('damengambit', 'queen s gambit');
   const tokens = normalized.split(/\s+/).filter(Boolean);
   const starters = ['Sicilian Defense', 'French Defense', 'Italian Game', 'Ruy Lopez', "Queen's Gambit", "Queen's Gambit Declined", "King's Indian Defense", 'Scandinavian Defense', 'Scotch Game', 'English Opening', 'Pirc Defense', "Petrov's Defense"];
@@ -159,18 +167,18 @@ export function searchOpeningRepertoires(query: string): OpeningRepertoire[] {
     const index = starters.indexOf(item.name);
     return index < 0 ? starters.length : index;
   };
-  return OPENING_REPERTOIRES.filter(item => tokens.every(token => item.searchText.includes(token)))
+  return [...OPENING_REPERTOIRES, ...(player ? loadResponseRepertoires(player) : [])].filter(item => tokens.every(token => item.searchText.includes(token)))
     .sort((a, b) => Number(b.curated) - Number(a.curated) || Number(b.branches.length > 0) - Number(a.branches.length > 0) || priority(a) - priority(b) || a.name.localeCompare(b.name));
 }
 
-function storageKey(player: string) { return `personal-chess-analyzer-repertoires-v2:${player.trim().toLowerCase()}`; }
+function storageKey(player: string) { return `personal-chess-analyzer-repertoires-v2:${profileNamespace(player)}`; }
 
 export function loadRepertoireFavorites(player: string): string[] {
   try {
-    const raw = localStorage.getItem(storageKey(player));
+    const raw = readLearningItem(storageKey(player));
     if (raw !== null) {
       const parsed: unknown = JSON.parse(raw);
-      if (Array.isArray(parsed)) return [...new Set(parsed.filter((id): id is string => typeof id === 'string' && Boolean(repertoireById.get(id)?.branches.length)))];
+      if (Array.isArray(parsed)) return [...new Set(parsed.filter((id): id is string => typeof id === 'string' && Boolean(getOpeningRepertoire(id, player)?.branches.length)))];
     }
   } catch { /* Fall back to previous favorites without overwriting them. */ }
   // A saved single ECO line becomes its family, including accidentally white Caro-Kann favorites.
@@ -181,14 +189,14 @@ export function loadRepertoireFavorites(player: string): string[] {
 }
 
 export function saveRepertoireFavorites(player: string, ids: string[]): boolean {
-  try { localStorage.setItem(storageKey(player), JSON.stringify(ids)); return true; }
+  try { return writeLearningItem(storageKey(player), JSON.stringify(ids)); }
   catch { return false; }
 }
 
 export function loadOpeningScope(player: string, repertoire: OpeningRepertoire): string[] {
   const all = repertoire.branches.map(branch => branch.id);
   try {
-    const raw = localStorage.getItem(storageKey(player) + ':scope:' + repertoire.id);
+    const raw = readLearningItem(storageKey(player) + ':scope:' + repertoire.id);
     if (raw !== null) {
       const parsed: unknown = JSON.parse(raw);
       if (Array.isArray(parsed)) return all.filter(id => parsed.includes(id));
@@ -198,7 +206,7 @@ export function loadOpeningScope(player: string, repertoire: OpeningRepertoire):
 }
 
 export function saveOpeningScope(player: string, repertoireId: string, ids: string[]): void {
-  try { localStorage.setItem(storageKey(player) + ':scope:' + repertoireId, JSON.stringify(ids)); }
+  try { writeLearningItem(storageKey(player) + ':scope:' + repertoireId, JSON.stringify(ids)); }
   catch { /* The current session still uses the chosen scope. */ }
 }
 
@@ -226,4 +234,111 @@ export function advanceOpeningOpponent(chess: Chess, moves: string[], color: 'w'
     next++;
   }
   return next;
+}
+
+const responseCache = new Map<string, { raw: string | null; values: OpeningRepertoire[] }>();
+const responseStorageKey = (player: string) => `personal-chess-analyzer-opening-responses-v1:${profileNamespace(player)}`;
+export const responseRepertoireId = (focus: OpeningFocus) => `response:${focus.id}`;
+
+/** Bounded, validated local packages; cached by storage content, scoped to profile. */
+export function loadResponseRepertoires(player: string): OpeningRepertoire[] {
+  const key = responseStorageKey(player), raw = readLearningItem(key);
+  const cached = responseCache.get(key);
+  if (cached?.raw === raw) return cached.values;
+  const values: OpeningRepertoire[] = [];
+  try {
+    const parsed: unknown = JSON.parse(raw || '[]');
+    if (Array.isArray(parsed)) for (const candidate of parsed.slice(0, 100)) {
+      const item = candidate as OpeningRepertoire;
+      if (!item || typeof item.id !== 'string' || !item.id.startsWith('response:') || typeof item.name !== 'string' ||
+        !['w', 'b'].includes(item.color) || !Array.isArray(item.branches) || !item.branches.length || item.branches.length > 12 ||
+        !Array.isArray(item.plan) || !Array.isArray(item.entryIds) || typeof item.searchText !== 'string') continue;
+      const policy = new Map<string, string>();
+      try {
+        for (const branch of item.branches) {
+          if (typeof branch.id !== 'string' || typeof branch.reviewKey !== 'string' || typeof branch.name !== 'string' ||
+            !Array.isArray(branch.moves) || !branch.moves.length || branch.moves.length > MAX_RESPONSE_PLY) throw Error('Invalid branch');
+          const board = new Chess();
+          for (const uci of branch.moves) {
+            if (typeof uci !== 'string' || !/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(uci)) throw Error('Invalid move');
+            if (board.turn() === item.color) {
+              const position = board.fen().split(' ').slice(0, 4).join(' ');
+              if (policy.has(position) && policy.get(position) !== uci) throw Error('Conflicting learner response');
+              policy.set(position, uci);
+            }
+            playOpeningMove(board, uci);
+          }
+        }
+        values.push(item);
+      } catch { /* Invalid imported packages never become playable. */ }
+    }
+  } catch { /* No saved response packages yet. */ }
+  responseCache.set(key, { raw, values });
+  return values;
+}
+
+export function saveResponseRepertoire(player: string, item: OpeningRepertoire): boolean {
+  const existing = loadResponseRepertoires(player);
+  if (existing.length >= 100 && !existing.some(value => value.id === item.id)) throw Error('Bereits 100 Antwortpakete gespeichert.');
+  return writeLearningItem(responseStorageKey(player), JSON.stringify([...existing.filter(value => value.id !== item.id), item]));
+}
+
+export function responsePackage(focus: OpeningFocus, lines: Array<{ name: string; moves: string[] }>, source: 'catalog' | 'engine'): OpeningRepertoire {
+  const id = responseRepertoireId(focus);
+  const policy = new Map<string, string>();
+  const seen = new Set<string>();
+  const coherent = lines.filter(line => {
+    const key = line.moves.join(' ');
+    if (seen.has(key) || !line.moves.length || line.moves.length > MAX_RESPONSE_PLY ||
+      focus.prefixUci.some((uci, index) => line.moves[index] !== uci)) return false;
+    const board = new Chess(), additions = new Map<string, string>();
+    try {
+      for (const uci of line.moves) {
+        if (board.turn() === focus.color) {
+          const position = board.fen().split(' ').slice(0, 4).join(' ');
+          if ((policy.has(position) && policy.get(position) !== uci) ||
+            (additions.has(position) && additions.get(position) !== uci)) return false;
+          additions.set(position, uci);
+        }
+        playOpeningMove(board, uci);
+      }
+    } catch { return false; }
+    additions.forEach((uci, position) => policy.set(position, uci));
+    seen.add(key);
+    return true;
+  }).slice(0, MAX_CATALOG_BRANCHES);
+  if (!coherent.length) throw Error('Keine konsistenten Antwortvarianten vorhanden.');
+  return { id, name: `Antworten: ${focus.name}`, color: focus.color, focus, source,
+    description: focus.positionLabel, curated: false, entryIds: [],
+    searchText: normalizedOpeningSearch(`${focus.name} ${focus.eco || ''} antworten gegen`),
+    plan: [focus.positionLabel, source === 'engine' ? 'Übe die vorbereiteten Antworten gegen unterschiedliche gute Gegnerfortsetzungen.' : 'Übe die Katalogfortsetzungen dieses konkreten gegnerischen Aufbaus.'],
+    branches: coherent.map(line => ({ id: `${id}:${line.moves.join('.')}`, name: line.name, moves: line.moves,
+      revealPly: focus.prefixUci.length, note: source === 'engine' ? 'Enginegestützte Fortsetzung. Vergleiche bei Bedarf alternative Züge in der Partieanalyse.' : 'Fortsetzung aus dem Eröffnungskatalog.',
+      reviewKey: `${id}:${line.moves.join('.')}` })) };
+}
+
+/** Re-anchor transposed catalog paths at the actual game position. A short ECO
+ * naming prefix is not a complete exercise: require three later own decisions. */
+export function catalogResponsePackage(focus: OpeningFocus): OpeningRepertoire | null {
+  const epd = (fen: string) => fen.split(' ').slice(0, 4).join(' ');
+  const target = epd(focus.anchorFen);
+  const maxPly = Math.min(MAX_RESPONSE_PLY, Math.max(20, focus.prefixUci.length + 10));
+  const family = focus.name.split(':')[0].split(',')[0];
+  const entries: OpeningCatalogEntry[] = [];
+  for (const entry of OPENING_CATALOG) {
+    if (!focus.prefixUci.length || !(entry.name.startsWith(family) || (focus.eco && entry.eco === focus.eco))) continue;
+    const board = new Chess();
+    try {
+      for (let i = 0; i < entry.movesUci.length; i++) {
+        playOpeningMove(board, entry.movesUci[i]);
+        if (epd(board.fen()) !== target) continue;
+        const movesUci = [...focus.prefixUci, ...entry.movesUci.slice(i + 1)].slice(0, maxPly);
+        if (openingOwnMoveCount(movesUci, focus.color) >= 4 && openingOwnMoveCount(movesUci, focus.color) - openingOwnMoveCount(focus.prefixUci, focus.color) >= 3)
+          entries.push({ ...entry, movesUci });
+        break;
+      }
+    } catch { /* Do not train an illegal catalog path. */ }
+  }
+  const branches = catalogBranches(entries, focus.color, maxPly);
+  return branches.length ? responsePackage(focus, branches.map(branch => ({ name: branch.name, moves: branch.moves })), 'catalog') : null;
 }

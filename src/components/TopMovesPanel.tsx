@@ -18,6 +18,9 @@ interface TopMovesProps {
   depth: number;
   currentEvalCp: number;
   currentEvalMate?: number;
+  onPlayLine?: (line: string[]) => void;
+  provisional?: boolean;
+  evaluationAvailable?: boolean;
 }
 
 /** Try converting UCI to SAN using a chess.js instance */
@@ -42,6 +45,9 @@ export const TopMovesPanel: React.FC<TopMovesProps> = ({
   depth,
   currentEvalCp,
   currentEvalMate,
+  onPlayLine,
+  provisional = false,
+  evaluationAvailable = true,
 }) => {
   const evalText = formatEval(currentEvalCp, currentEvalMate);
   const isPositiveEval = (currentEvalMate && currentEvalMate > 0) || (!currentEvalMate && currentEvalCp >= 0);
@@ -70,10 +76,10 @@ export const TopMovesPanel: React.FC<TopMovesProps> = ({
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <Cpu size={15} color="#81b64c" />
           <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#ffffff' }}>
-            Stockfish Top 3
+            Stockfish Top 3 · nächste Züge
           </span>
           <span style={{ fontSize: '0.7rem', color: '#7d7b74', fontWeight: 600 }}>
-            Tiefe {depth}
+            Tiefe {depth || '—'}{provisional ? ' · vorläufig' : ''}
           </span>
         </div>
         <div
@@ -88,7 +94,7 @@ export const TopMovesPanel: React.FC<TopMovesProps> = ({
             letterSpacing: '-0.3px',
           }}
         >
-          {evalText}
+          {evaluationAvailable ? evalText : '…'}
         </div>
       </div>
 
@@ -147,7 +153,7 @@ export const TopMovesPanel: React.FC<TopMovesProps> = ({
                   </span>
                   <div style={{ minWidth: 0 }}>
                     <div style={{ fontWeight: 700, fontSize: '0.95rem', color: '#ffffff' }}>
-                      {san}
+                      <button className="top-move-explore" onClick={() => onPlayLine?.(move.pv[0] === move.uci ? move.pv : [move.uci, ...move.pv])} disabled={!onPlayLine} title="Diese Variante auf dem Brett ausprobieren">{san} <small>Variante ansehen</small></button>
                     </div>
                     {continuation && (
                       <div className="top-move-continuation">

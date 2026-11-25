@@ -22,7 +22,16 @@ export function writeJsonFileAtomic(filePath: string, data: unknown): void {
     } finally {
       fs.closeSync(fd);
     }
-    fs.renameSync(tmpPath, filePath);
+    // Windows scanners can hold a just-written JSON file briefly. Retry only
+    // transient sharing errors; never unlink/truncate the old destination.
+    for (let attempt = 0; ; attempt++) {
+      try { fs.renameSync(tmpPath, filePath); break; }
+      catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (process.platform !== 'win32' || attempt >= 5 || !['EPERM', 'EACCES', 'EBUSY'].includes(code || '')) throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, [10, 25, 50, 100, 200][attempt]);
+      }
+    }
   } catch (err) {
     // Tempdatei aufräumen, damit keine Mülldateien zurückbleiben
     try {

@@ -3,6 +3,7 @@ import { Chess } from 'chess.js';
 
 /** Pseudo-cp-Wert für Matt am Brett (T03): Endwert, nicht Engine-Aussage. */
 export const MATED_SCORE_CP = 100000;
+export const MOVE_CLASSIFICATION_VERSION = 1;
 
 /**
  * Prüft, ob die Stellung terminale Spielausgänge erreicht (Matt/Remis) und
@@ -83,6 +84,8 @@ export interface ClassifyMoveParams {
   evalBefore: EngineEvalResult;
   evalAfter: EngineEvalResult;
   isPlayedMoveBest: boolean;
+  isForced?: boolean;
+  isCheckmate?: boolean;
   /**
    * Nur noch informativ — die Bewertung hängt NICHT mehr von der Zugnummer ab
    * (T04: die alte "frühe Bestzüge sind Buch"-Heuristik umging den
@@ -103,16 +106,18 @@ export interface MoveClassification {
   openingAnnotation?: string;
 }
 
-/**
- * Die Buchmarkierung ist unabhängig von der Engine-Zugnote. Im Review steht
- * bei bekannten Eröffnungszügen das Buchsymbol im Vordergrund; schwere
- * Fehler bleiben über die gespeicherte quality zusätzlich erkennbar.
- */
-export function reviewBadgeQuality(move: Pick<MoveAnalysis, 'quality' | 'openingAnnotation' | 'missedOpportunity'>): MoveQuality {
-  return move.quality === 'brilliant' ? 'brilliant' : move.missedOpportunity ? 'miss' : move.openingAnnotation ? 'book' : move.quality;
+/** One user-facing category per move; the raw engine severity stays available. */
+export function moveCategory(move: Pick<MoveAnalysis, 'quality' | 'missedOpportunity'>): MoveQuality {
+  return move.quality === 'brilliant' ? 'brilliant' : move.missedOpportunity ? 'miss' : move.quality;
 }
 
-/** Show an engine arrow only if its UCI move is legal on the visible board. */
+/** Buchhinweise ergänzen die Bewertung; belegte Highlights behalten ihr eigenes Symbol. */
+export function reviewBadgeQuality(move: Pick<MoveAnalysis, 'quality' | 'openingAnnotation' | 'missedOpportunity'>): MoveQuality {
+  const category = moveCategory(move);
+  return category === 'brilliant' || category === 'miss' ? category : move.openingAnnotation ? 'book' : category;
+}
+
+/** Validate UCI in the supplied position; historical comparisons pass fenBefore. */
 export function legalEngineArrow(fen: string, uci?: string): { from: string; to: string } | null {
   if (!uci || !/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(uci)) return null;
   try {
@@ -141,6 +146,29 @@ export function classifyMove(params: ClassifyMoveParams): MoveClassification {
   const pWinAfter = getPlayerWinChance(evalAfter, color);
   const winChanceDrop = Math.max(0, pWinBefore - pWinAfter);
 
+  if (params.isForced) {
+    return { quality: 'best', comment: 'Erzwungener Zug: Es gab nur einen legalen Zug.', winChanceDrop: 0, openingAnnotation };
+  }
+
+  const ownMate = (value: EngineEvalResult) => value.mate !== undefined && Number.isFinite(value.mate) &&
+    (value.mate === 0 ? (color === 'w' ? value.scoreCp > 0 : value.scoreCp < 0) : (color === 'w' ? value.mate > 0 : value.mate < 0));
+  if (params.isCheckmate || (evalAfter.mate === 0 && ownMate(evalAfter))) {
+    return { quality: 'best', comment: 'Der Zug setzt sofort Schachmatt.', winChanceDrop, openingAnnotation };
+  }
+  if (evalBefore.mate && evalAfter.mate && Number.isFinite(evalBefore.mate) && Number.isFinite(evalAfter.mate) &&
+    Math.sign(evalBefore.mate) === Math.sign(evalAfter.mate)) {
+    // Before our winning move M3 becomes M2 after it: one of our moves has
+    // already been used. When defending, the opponent's move count stays M3.
+    const winning = ownMate(evalBefore);
+    const before = Math.abs(evalBefore.mate);
+    const after = Math.abs(evalAfter.mate);
+    const worse = winning ? after >= before : after < before;
+    if (worse) return { quality: 'excellent', comment: winning
+      ? 'Das Matt bleibt erzwungen, aber es gab eine kürzere Mattfolge.'
+      : 'Weiterhin erzwungenes Matt gegen dich; eine andere Verteidigung hätte es länger hinausgezögert.', winChanceDrop, openingAnnotation };
+    return { quality: 'best', comment: winning ? 'Kürzeste Mattfolge laut Engine erhalten.' : 'Längste Verteidigung gegen das Matt laut Engine.', winChanceDrop, openingAnnotation };
+  }
+
   // T04: Bester Zug laut vorheriger Suche, ABER großer Bewertungsverlust —
   // das sind widersprüchliche Engine-Daten (Tiefe zu gering). Niemals
   // gleichzeitig "Bester Zug" und hohen Verlust speichern: ehrlich als
@@ -154,15 +182,19 @@ export function classifyMove(params: ClassifyMoveParams): MoveClassification {
     };
   }
 
+  if (isPlayedMoveBest && ownMate(evalBefore) && !ownMate(evalAfter)) {
+    return { quality: 'inaccuracy', comment: 'Bestzug laut vorheriger Suche, aber der Mattnachweis wird nicht bestätigt. Für ein eindeutiges Urteil tiefer analysieren.', winChanceDrop, openingAnnotation };
+  }
+
   // Best move
-  if (isPlayedMoveBest || winChanceDrop < 1.0) {
+  if (isPlayedMoveBest) {
     return { quality: 'best', comment: 'Bester Zug laut Engine.', winChanceDrop, openingAnnotation };
   }
 
   // Standard thresholds based on win probability loss
   // (Genauigkeitsformel: lokale Nähegen-Abschätzung, siehe calculateMoveAccuracy)
   if (winChanceDrop < 3.0) {
-    return { quality: 'excellent', comment: 'Exzellenter Zug, fast optimal.', winChanceDrop, openingAnnotation };
+    return { quality: 'excellent', comment: 'Exzellenter Zug, nahezu gleichwertig zum berechneten Bestzug.', winChanceDrop, openingAnnotation };
   }
   if (winChanceDrop < 7.0) {
     return { quality: 'good', comment: 'Guter, solider Zug.', winChanceDrop, openingAnnotation };

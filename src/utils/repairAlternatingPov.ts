@@ -73,18 +73,24 @@ export function repairAlternatingPovAnalysis(game: GameAnalysis): GameAnalysis |
       evalBefore: previousEval,
       evalAfter,
       isPlayedMoveBest: previousEval.bestMoveUci !== '' && previousEval.bestMoveUci === move.uci,
+      isCheckmate: move.isCheckmate,
+      isForced: move.isForced,
     });
     const winChanceBefore = getPlayerWinChance(previousEval, move.color);
     const winChanceAfter = getPlayerWinChance(evalAfter, move.color);
     const accuracy = calculateMoveAccuracy(classification.winChanceDrop);
     if (move.color === 'w') {
       summaryWhite[classification.quality]++;
-      whiteAccuracy += accuracy;
-      whiteMoves++;
+      if (!move.isForced) {
+        whiteAccuracy += accuracy;
+        whiteMoves++;
+      }
     } else {
       summaryBlack[classification.quality]++;
-      blackAccuracy += accuracy;
-      blackMoves++;
+      if (!move.isForced) {
+        blackAccuracy += accuracy;
+        blackMoves++;
+      }
     }
     const repaired = {
       ...move,
@@ -107,10 +113,16 @@ export function repairAlternatingPovAnalysis(game: GameAnalysis): GameAnalysis |
     moves,
     summaryWhite,
     summaryBlack,
-    accuracyWhite: whiteMoves ? Math.round((whiteAccuracy / whiteMoves) * 10) / 10 : 0,
-    accuracyBlack: blackMoves ? Math.round((blackAccuracy / blackMoves) * 10) / 10 : 0,
+    accuracyWhite: whiteMoves
+      ? Math.round((whiteAccuracy / whiteMoves) * 10) / 10
+      : (moves.some((move) => move.color === 'w') ? 100 : 0),
+    accuracyBlack: blackMoves
+      ? Math.round((blackAccuracy / blackMoves) * 10) / 10
+      : (moves.some((move) => move.color === 'b') ? 100 : 0),
     analysisVersion: ANALYSIS_VERSION,
     brilliantScan: undefined,
     missedOpportunityVersion: undefined,
+    forcedMoveVersion: undefined,
+    moveClassificationVersion: undefined,
   };
 }

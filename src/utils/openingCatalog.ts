@@ -1,3 +1,5 @@
+import { readLearningItem, writeLearningItem } from './learningStorage';
+import { profileNamespace } from './profile';
 import catalogData from '../data/openingCatalog.json';
 import { Chess, type Square } from 'chess.js';
 import { type RepertoireLine, REPERTOIRE_LINES } from '../data/repertoire';
@@ -102,7 +104,7 @@ export function changeOpeningSelectionColor(
 }
 
 export function openingSelectionStorageKey(playerName: string): string {
-  return `personal-chess-analyzer-openings-v1:${playerName.trim().toLowerCase()}`;
+  return `personal-chess-analyzer-openings-v1:${profileNamespace(playerName)}`;
 }
 
 export function defaultOpeningSelections(): OpeningSelection[] {
@@ -111,7 +113,7 @@ export function defaultOpeningSelections(): OpeningSelection[] {
 
 export function loadOpeningSelections(playerName: string): OpeningSelection[] {
   try {
-    const raw = localStorage.getItem(openingSelectionStorageKey(playerName));
+    const raw = readLearningItem(openingSelectionStorageKey(playerName));
     if (raw === null) return defaultOpeningSelections();
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return defaultOpeningSelections();
@@ -132,8 +134,7 @@ export function loadOpeningSelections(playerName: string): OpeningSelection[] {
 
 export function saveOpeningSelections(playerName: string, selections: OpeningSelection[]): boolean {
   try {
-    localStorage.setItem(openingSelectionStorageKey(playerName), JSON.stringify(selections));
-    return true;
+    return writeLearningItem(openingSelectionStorageKey(playerName), JSON.stringify(selections));
   } catch {
     return false;
   }

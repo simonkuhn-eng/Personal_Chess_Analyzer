@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { Chess, Square, Move } from 'chess.js';
 import { sounds } from '../utils/sound';
 import { MoveQuality } from '../types/chess';
@@ -54,6 +54,15 @@ export const Chessboard: React.FC<ChessboardProps> = ({
 }) => {
   const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
   const [draggedSquare, setDraggedSquare] = useState<Square | null>(null);
+  const [touchHoverSquare, setTouchHoverSquare] = useState<Square | null>(null);
+  const dragContext = useRef<{ from: Square; fen: string } | null>(null);
+  const touchDragContext = useRef<{
+    from: Square;
+    fen: string;
+    startX: number;
+    startY: number;
+    dragged: boolean;
+  } | null>(null);
   // T08: Umwandlungen werden explizit gewählt (D/T/L/S) — Klick, Drag und
   // (später) Tastatur teilen denselben Zustand statt heimlich q/n zu nehmen.
   const [pendingPromotion, setPendingPromotion] = useState<{ from: Square; to: Square; moves: Move[] } | null>(null);
@@ -71,13 +80,16 @@ export const Chessboard: React.FC<ChessboardProps> = ({
   // T08: Auswahl/Promotion zurücksetzen, wenn sich die Stellung extern ändert
   // (Kartenwechsel, Playback, Analyse-Navigation) — kein alter Auswahlmarker.
   useEffect(() => {
+    dragContext.current = null;
+    touchDragContext.current = null;
     setSelectedSquare(null);
     setDraggedSquare(null);
+    setTouchHoverSquare(null);
     setPendingPromotion(null);
-  }, [fen]);
+  }, [fen, interactive, isFlipped]);
 
   // Hinweise auch WAHREND des Draggens zeigen (nicht erst nach Drop)
-  const activeSquare = selectedSquare || draggedSquare;
+  const activeSquare = draggedSquare || selectedSquare;
 
   const legalMovesForActive = useMemo(() => {
     if (!activeSquare || !interactive) return [];
@@ -112,14 +124,14 @@ export const Chessboard: React.FC<ChessboardProps> = ({
   // tatsächlich gewählte Umwandlungsfigur; Sound/Callback/Bewertung nutzen
   // denselben Zug.
   const commitMove = (move: Move) => {
-    if (!onMove) return;
+    if (!interactive || !onMove || !fenState.valid) return;
 
     const isCapture = !!move.captured;
     const testChess = new Chess(fen);
     try {
       testChess.move({ from: move.from, to: move.to, promotion: move.promotion });
     } catch {
-      /* defensiv: Zug war gerade noch legal, Test-Spielzug darf nie werfen */
+      return;
     }
     if (testChess.inCheck()) sounds.playCheck();
     else if (isCapture) sounds.playCapture();
@@ -130,15 +142,26 @@ export const Chessboard: React.FC<ChessboardProps> = ({
       to: move.to,
       promotion: move.promotion || undefined,
     });
+    dragContext.current = null;
+    touchDragContext.current = null;
     setSelectedSquare(null);
     setDraggedSquare(null);
+    setTouchHoverSquare(null);
     setPendingPromotion(null);
   };
 
   /** T08: Zielfeld angewählt — mehrere Kandidaten → Umwandlungsdialog. */
   const resolveTarget = (from: Square, to: Square): boolean => {
-    const candidates = legalTargetsMap.get(to);
-    if (!candidates || candidates.length === 0) return false;
+    // Resolve from the actual input source, never a previous click selection.
+    // Drag start/drop may also occur before React has rendered the drag state.
+    const legalMoves = chess.moves({ square: from, verbose: true });
+    const piece = chess.get(from);
+    const target = chess.get(to);
+    const kingOntoRook = piece?.type === 'k' && target?.type === 'r' && target.color === piece.color;
+    const candidates = legalMoves.filter(move => kingOntoRook
+      ? (move.isKingsideCastle() && to === `h${from[1]}`) || (move.isQueensideCastle() && to === `a${from[1]}`)
+      : move.to === to);
+    if (candidates.length === 0) return false;
     if (candidates.length === 1) {
       commitMove(candidates[0]);
       return true;
@@ -148,7 +171,7 @@ export const Chessboard: React.FC<ChessboardProps> = ({
   };
 
   const handleSquareClick = (square: Square) => {
-    if (!interactive || !onMove) return;
+    if (!interactive || !onMove || !fenState.valid) return;
 
     // Umwandlungsdialog offen: Klick auf Figur wählt, Klick daneben bricht ab.
     if (pendingPromotion) {
@@ -176,7 +199,7 @@ export const Chessboard: React.FC<ChessboardProps> = ({
   };
 
   const handlePieceDragStart = (event: React.DragEvent<HTMLImageElement>, square: Square) => {
-    if (!interactive || !onMove) {
+    if (!interactive || !onMove || !fenState.valid || pendingPromotion) {
       event.preventDefault();
       return;
     }
@@ -188,20 +211,83 @@ export const Chessboard: React.FC<ChessboardProps> = ({
     }
 
     sounds.unlock();
+    dragContext.current = { from: square, fen };
+    setSelectedSquare(null);
     setDraggedSquare(square);
     event.dataTransfer.effectAllowed = 'move';
     event.dataTransfer.setData('text/plain', square);
   };
 
   const handleSquareDrop = (event: React.DragEvent<HTMLDivElement>, square: Square) => {
-    if (!interactive || !onMove) return;
     event.preventDefault();
-    const from = draggedSquare || event.dataTransfer.getData('text/plain');
-    if (!from) return;
+    const context = dragContext.current;
+    dragContext.current = null;
+    setDraggedSquare(null);
+    if (!interactive || !onMove || pendingPromotion || !context || context.fen !== fen) return;
 
     // T08: denselben resolveTarget-Pfad wie beim Klick — Umwandlung über
     // Dialog statt heimliche Erst-/Letztwahl.
-    if (!resolveTarget(from as Square, square)) setDraggedSquare(null);
+    resolveTarget(context.from, square);
+  };
+
+  const squareAtPoint = (clientX: number, clientY: number): Square | null => {
+    const el = document.elementFromPoint(clientX, clientY);
+    const sqEl = el?.closest('[data-square]');
+    const sq = sqEl?.getAttribute('data-square');
+    return sq ? (sq as Square) : null;
+  };
+
+  const handlePieceTouchStart = (event: React.TouchEvent<HTMLDivElement>, square: Square) => {
+    if (!interactive || !onMove || !fenState.valid || pendingPromotion || event.touches.length !== 1) return;
+    const piece = chess.get(square);
+    if (!piece || piece.color !== chess.turn()) return;
+    sounds.unlock();
+    const touch = event.touches[0];
+    touchDragContext.current = {
+      from: square,
+      fen,
+      startX: touch.clientX,
+      startY: touch.clientY,
+      dragged: false,
+    };
+  };
+
+  const handleBoardTouchMove = (event: React.TouchEvent<HTMLDivElement>) => {
+    const ctx = touchDragContext.current;
+    if (!ctx || ctx.fen !== fen || event.touches.length !== 1) return;
+    const touch = event.touches[0];
+    if (!ctx.dragged) {
+      const dist = Math.hypot(touch.clientX - ctx.startX, touch.clientY - ctx.startY);
+      if (dist < 10) return;
+      ctx.dragged = true;
+      setSelectedSquare(null);
+      setDraggedSquare(ctx.from);
+    }
+    if (event.cancelable) event.preventDefault();
+    const hovered = squareAtPoint(touch.clientX, touch.clientY);
+    setTouchHoverSquare((prev) => (prev === hovered ? prev : hovered));
+  };
+
+  const handleBoardTouchEnd = (event: React.TouchEvent<HTMLDivElement>) => {
+    const ctx = touchDragContext.current;
+    touchDragContext.current = null;
+    setTouchHoverSquare(null);
+    if (!ctx) return;
+    setDraggedSquare(null);
+    if (!ctx.dragged || !interactive || !onMove || pendingPromotion || ctx.fen !== fen) return;
+    if (event.cancelable) event.preventDefault();
+    const touch = event.changedTouches[0];
+    if (!touch) return;
+    const targetSquare = squareAtPoint(touch.clientX, touch.clientY);
+    if (targetSquare && targetSquare !== ctx.from) {
+      resolveTarget(ctx.from, targetSquare);
+    }
+  };
+
+  const handleBoardTouchCancel = () => {
+    touchDragContext.current = null;
+    setDraggedSquare(null);
+    setTouchHoverSquare(null);
   };
 
   // Rochade: Der König ist der EINZIGE Stein, der 2 Felder weit ziehen darf.
@@ -244,7 +330,14 @@ export const Chessboard: React.FC<ChessboardProps> = ({
     : {};
 
   return (
-    <div className={`board-container${interactive ? '' : ' non-interactive'}`} style={boardStyle}>
+    <div
+      className={`board-container${interactive ? '' : ' non-interactive'}`}
+      style={boardStyle}
+      onTouchMove={handleBoardTouchMove}
+      onTouchEnd={handleBoardTouchEnd}
+      onTouchCancel={handleBoardTouchCancel}
+      onContextMenu={(event) => event.preventDefault()}
+    >
       {ranks.map((rank, rIdx) =>
         files.map((file, fIdx) => {
           const square = `${file}${rank}` as Square;
@@ -300,14 +393,21 @@ export const Chessboard: React.FC<ChessboardProps> = ({
 
           const isLastDst = lastMove && lastMove.to === square;
           const moveQuality = isLastDst ? lastMove?.quality : undefined;
+          const isMovable = interactive && fenState.valid && piece?.color === chess.turn() && !pendingPromotion;
+          const isTouchHovered = touchHoverSquare === square && draggedSquare !== square;
 
           return (
             <div
               key={square}
-              className={`board-square ${isLight ? 'light' : 'dark'}${isHighlighted ? ' highlighted' : ''}${isSelected ? ' selected' : ''}${isInCheck ? ' in-check' : ''}${isHinted ? ' hinted' : ''}`}
+              data-square={square}
+              className={`board-square ${isLight ? 'light' : 'dark'}${isHighlighted ? ' highlighted' : ''}${isSelected ? ' selected' : ''}${isInCheck ? ' in-check' : ''}${isHinted ? ' hinted' : ''}${isTouchHovered ? ' touch-hover' : ''}`}
               onClick={() => handleSquareClick(square)}
+              onTouchStart={(event) => handlePieceTouchStart(event, square)}
               onDragOver={(event) => {
-                if (interactive) event.preventDefault();
+                if (interactive && dragContext.current?.fen === fen && !pendingPromotion) {
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = 'move';
+                }
               }}
               onDrop={(event) => handleSquareDrop(event, square)}
             >
@@ -319,10 +419,10 @@ export const Chessboard: React.FC<ChessboardProps> = ({
                   key={pieceKeyProp}
                   src={pieceImg}
                   alt={pieceKey || ''}
-                  className={`piece-svg${isArrivingPiece ? ' piece-arriving' : ''}${draggedSquare === square ? ' piece-dragging' : ''}`}
-                  draggable={interactive}
+                  className={`piece-svg${isMovable ? ' touch-movable' : ''}${isArrivingPiece ? ' piece-arriving' : ''}${draggedSquare === square ? ' piece-dragging' : ''}`}
+                  draggable={isMovable}
                   onDragStart={(event) => handlePieceDragStart(event, square)}
-                  onDragEnd={() => setDraggedSquare(null)}
+                  onDragEnd={() => { dragContext.current = null; setDraggedSquare(null); }}
                   style={pieceFilter ? { ...animationStyle, filter: pieceFilter } : animationStyle}
                 />
               )}

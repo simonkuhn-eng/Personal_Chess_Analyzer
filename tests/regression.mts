@@ -17,7 +17,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import type { Chess as ChessInstance } from 'chess.js';
-import type { EngineEvalResult, MoveAnalysis } from '../src/types/chess';
+import type { EngineEvalResult, GameAnalysis, MoveAnalysis } from '../src/types/chess';
 import type { parsePgnMetadata as ParsePgnMeta, extractMovesFromPgn as ExtractMoves } from '../src/utils/pgn';
 import type { classifyMove as ClassifyMove, formatEval as FormatEval, calculateWinChance as CalcWinChance, terminalEval as TerminalEval, legalEngineArrow as LegalEngineArrow } from '../src/utils/analysis';
 import type { writeJsonFileAtomic as WriteJsonAtomic } from '../electron/jsonStore';
@@ -30,12 +30,15 @@ const { parsePgnMetadata, extractMovesFromPgn } = require('../src/utils/pgn') as
   parsePgnMetadata: typeof ParsePgnMeta;
   extractMovesFromPgn: typeof ExtractMoves;
 };
-const { classifyMove, formatEval, calculateWinChance, terminalEval, legalEngineArrow } = require('../src/utils/analysis') as {
+const { repairAlternatingPovAnalysis } = require('../src/utils/repairAlternatingPov') as typeof import('../src/utils/repairAlternatingPov');
+const { classifyMove, formatEval, calculateWinChance, terminalEval, legalEngineArrow, calculateMoveAccuracy, getPlayerWinChance } = require('../src/utils/analysis') as {
   classifyMove: typeof ClassifyMove;
   formatEval: typeof FormatEval;
   calculateWinChance: typeof CalcWinChance;
   terminalEval: typeof TerminalEval;
   legalEngineArrow: typeof LegalEngineArrow;
+  calculateMoveAccuracy: typeof import('../src/utils/analysis').calculateMoveAccuracy;
+  getPlayerWinChance: typeof import('../src/utils/analysis').getPlayerWinChance;
 };
 const { threatenedPieceArrows, capturedMaterial, capturedMaterialAfterLine } = require('../src/utils/boardPresentation') as typeof import('../src/utils/boardPresentation');
 const { writeJsonFileAtomic } = require('../electron/jsonStore') as { writeJsonFileAtomic: typeof WriteJsonAtomic };
@@ -319,12 +322,13 @@ const r1 = applyReview(s1, 'g1:12', 'correct', T0);
 check('T15: erste richtige Antwort → 1 Tag', r1.intervalIdx === 1 && r1.dueAt === T0 + INTERVALS_MS[1]);
 const r2 = applyReview(s1, 'g1:12', 'correct', T0 + 86_400_000);
 check('T15: zweite richtige → 3 Tage, Zähler geführt', r2.intervalIdx === 2 && r2.attempts === 2 && r2.correct === 2);
-applyReview(s1, 'g1:12', 'correct', T0 + 2 * 86_400_000);
-applyReview(s1, 'g1:12', 'correct', T0 + 3 * 86_400_000);
-const r5 = applyReview(s1, 'g1:12', 'correct', T0 + 4 * 86_400_000);
+applyReview(s1, 'g1:12', 'correct', s1.reviews['g1:12'].dueAt);
+applyReview(s1, 'g1:12', 'correct', s1.reviews['g1:12'].dueAt);
+const r5 = applyReview(s1, 'g1:12', 'correct', s1.reviews['g1:12'].dueAt);
 check('T15: fünfte richtige → 30 Tage (letztes Intervall)', r5.intervalIdx === INTERVALS_MS.length - 1);
-const r6 = applyReview(s1, 'g1:12', 'correct', T0 + 5 * 86_400_000);
-check('T15: Obergrenze bleibt 30 Tage', r6.intervalIdx === INTERVALS_MS.length - 1 && r6.dueAt === T0 + 5 * 86_400_000 + INTERVALS_MS[5]);
+const sixthAt = r5.dueAt;
+const r6 = applyReview(s1, 'g1:12', 'correct', sixthAt);
+check('T15: Obergrenze bleibt 30 Tage', r6.intervalIdx === INTERVALS_MS.length - 1 && r6.dueAt === sixthAt + INTERVALS_MS[5]);
 
 // Fehlversuch: Lapse + kurze Wiederholung.
 const s2 = mkStore();
@@ -338,9 +342,9 @@ check('T15: Hilfe → kurze Wiederholung ohne Intervallfortschritt', h1.interval
 const s3 = mkStore();
 applyReview(s3, 'g3:1', 'correct', T0);
 const h2 = applyReview(s3, 'g3:1', 'help', T0 + 1_000);
-check('T15: Hilfe bricht die Treppe nicht ab', h2.intervalIdx === 1);
-const c3 = applyReview(s3, 'g3:1', 'correct', T0 + 2_000);
-check('T15: nach Hilfe nächste richtige → 3 Tage (2 unabhängige)', c3.intervalIdx === 2 && c3.correct === 2);
+check('T15: Hilfe setzt Beherrschung zurueck', h2.intervalIdx === 0 && h2.spacedCorrect === 0);
+const c3 = applyReview(s3, 'g3:1', 'correct', h2.dueAt);
+check('T15: nach Hilfe faellige richtige Antwort startet bei 1 Tag', c3.intervalIdx === 1 && c3.correct === 2);
 
 // Fälligkeit/Gemeistert.
 check('T15: isDue fällig/nicht fällig', isDue(s3.reviews['g3:1'], T0 + 300_000_000) === true && isDue(s3.reviews['g3:1'], T0) === false);
@@ -392,6 +396,9 @@ check('R05: applyJobPatch erlaubt failed→queued (expliziter Retry)', r05PatchJ
 const r06Fresh = { ...t16Base, rules: 'chess', endTime: SEP30 - 2 * 86_400_000 } as import('../electron/chesscom').ChessComGameSummary;
 const r06Old = { ...t16Base, rules: 'chess', endTime: SEP30 - 10 * 86_400_000 } as import('../electron/chesscom').ChessComGameSummary;
 check('R06: Discovery-Fensterfilter (2 Tage ok bei 30, 10 Tage draußen bei 5)', withinDiscoveryWindow(r06Fresh, SEP30, 30) && !withinDiscoveryWindow(r06Old, SEP30, 5));
+const r06SecFresh = { ...t16Base, rules: 'chess', endTime: Math.floor(SEP30 / 1000) - 2 * 86_400 } as import('../electron/chesscom').ChessComGameSummary;
+const r06SecOld = { ...t16Base, rules: 'chess', endTime: Math.floor(SEP30 / 1000) - 10 * 86_400 } as import('../electron/chesscom').ChessComGameSummary;
+check('R06: Discovery-Fensterfilter verarbeitet Unix-Sekunden korrekt', withinDiscoveryWindow(r06SecFresh, SEP30, 30) && !withinDiscoveryWindow(r06SecOld, SEP30, 5));
 check('T16: sourceIdOf Präferenz uuid → url → hash', sourceIdOf({ ...t16Base, uuid: 'u1' }) === 'uuid:u1' && sourceIdOf({ ...t16Base, url: 'https://x/1' }) === 'url:https://x/1' && sourceIdOf(t16Base).startsWith('hash:'));
 const t16Job = { id: 'j1', username: 'A', status: 'queued' as const, games: [1, 2, 3, 4, 5].map((n) => ({ sourceId: `s${n}`, pgn: `pgn${n}` })), cursor: 0, savedCount: 0, failedCount: 0, createdAt: 1, updatedAt: 1 };
 applyJobPatch(t16Job, { savedDelta: 2, cursorSet: 3, failedDelta: 1 }, 100);
@@ -486,7 +493,7 @@ const liveReviewResult: import('../src/utils/reviewPresentation').LiveReviewEval
 const afterD4 = new Chess(); afterD4.move('d4');
 check('Auch zufällig legaler Bestzug aus einer anderen Stellung wird verworfen', !!legalEngineArrow(afterD4.fen(), 'c7c5') && reviewView.matchingLiveReview(liveReviewResult, 'review-game', afterD4.fen(), 16) === null);
 check('Live-Auswertung gehört exakt zur Partie, Stellung und eingestellten Tiefe', reviewView.matchingLiveReview(liveReviewResult, 'review-game', afterE4.fen(), 16) === liveReviewResult && reviewView.matchingLiveReview(liveReviewResult, 'other-game', afterE4.fen(), 16) === null && reviewView.matchingLiveReview(liveReviewResult, 'review-game', afterE4.fen(), 14) === null);
-check('Grüner Pfeil übernimmt denselben Bestzug wie aktuelle Top 3', reviewView.reviewBestArrow(afterE4.fen(), { ...evalBeforeEqual, bestMoveUci: 'e7e5' }, liveReviewResult)?.to === 'c5');
+check('Bestzug-Helfer verwendet die Top 3 nur für die angefragte Stellung', reviewView.reviewBestArrow(afterE4.fen(), { ...evalBeforeEqual, bestMoveUci: 'e7e5' }, liveReviewResult)?.to === 'c5');
 check('Ohne Live-Ergebnis bleibt die gespeicherte legale Antwort verfügbar', reviewView.reviewBestArrow(afterE4.fen(), { ...evalBeforeEqual, bestMoveUci: 'e7e5' }, null)?.to === 'e5');
 check('Nicht verfügbare Engine-Ergebnisse erzeugen keine erfundenen Bestzüge', reviewView.reviewBestArrow(afterE4.fen(), { ...evalBeforeEqual, status: 'unavailable', bestMoveUci: 'e7e5' }, null) === null && reviewView.matchingLiveReview({ ...liveReviewResult, status: 'unavailable' }, 'review-game', afterE4.fen(), 16) === null);
 check('Top-3-Fortsetzung beginnt nach dem Hauptzug statt ihn zu wiederholen', reviewView.principalVariationSan(new Chess().fen(), ['e2e4', 'e7e5', 'g1f3', 'b8c6']).slice(1).join(' ') === 'e5 Nf3 Nc6');
@@ -526,7 +533,7 @@ check('Umwandlung zählt beim Materialvorsprung zusätzlich zum Schlagzug', prom
 const trainingCapture = capturedMaterialAfterLine(exchangeMoves, 3, exchangeMoves[2].fenAfter, ['d8d5']);
 check('Fehlerkarten-Widerlegung ergänzt Schläge beider Seiten zur sichtbaren Stellung', trainingCapture.byWhite.join() === 'p' && trainingCapture.byBlack.join() === 'p' && trainingCapture.whiteLead === 0);
 const trainingPromotion = capturedMaterialAfterLine([], 0, '4k2r/P7/8/8/8/8/8/4K3 w - - 0 1', ['a7a8q']);
-check('Fehlerkarten-Variante zählt eine Umwandlung als Materialgewinn ohne erfundenen Schlag', trainingPromotion.byWhite.length === 0 && trainingPromotion.byBlack.length === 0 && trainingPromotion.whiteLead === 8);
+check('SetUp-Variante zeigt nach Umwandlung den tatsächlichen Materialvorsprung', trainingPromotion.byWhite.length === 0 && trainingPromotion.byBlack.length === 0 && trainingPromotion.whiteLead === 4);
 
 // ---------------------------------------------------------------------------
 // R03 — TrainingJudge: unbelastbare Bewertungen erzeugen 'uncertain' statt
@@ -603,6 +610,7 @@ check('R07: identische Züge, verschiedene Tage → verschiedene IDs', r07IdA !=
 check('R07: verschiedenes Datum = nicht dieselbe Quelle (erhalten statt verschmelzen)', !sameSourceIdentity({ date: '2025.09.01', result: '1/2-1/2' }, { date: '2025.09.02', result: '1/2-1/2' }));
 check('R07: deckende Metadaten = dieselbe Quelle (Reanalyse ersetzt)', sameSourceIdentity({ date: '2025.09.01', timeControl: '600' }, { date: '2025.09.01', timeControl: '600' }));
 check('R07: chess.com-Live-ID entscheidet allein', sameSourceIdentity({ site: 'chess.com/game/live/111' }, { site: 'chess.com/game/live/111' }) && !sameSourceIdentity({ site: 'chess.com/game/live/111' }, { site: 'chess.com/game/live/222' }));
+check('R07: chess.com-Daily-URLs teilen Identität und Quelle über Datums-/Pfadvarianten', gameIdentityKey({ white: 'A', black: 'B', date: '2025.09.01', site: 'https://www.chess.com/game/daily/555666' }) === gameIdentityKey({ white: 'X', black: 'Y', date: '2025.09.02', site: 'https://www.chess.com/games/daily/555666' }) && sameSourceIdentity({ site: 'https://www.chess.com/game/daily/555666' }, { site: 'https://www.chess.com/games/daily/555666' }) && !sameSourceIdentity({ site: 'https://www.chess.com/game/daily/555666' }, { site: 'https://www.chess.com/game/daily/777888' }));
 check('R07: ohne jeden Beweis unklar → nicht verschmelzen', !sameSourceIdentity({ timeControl: '600' }, { timeControl: '600' }));
 const r07Merged = mergePreviousIds({ id: 'legacy-uuid-1', previousIds: ['legacy-uuid-2'] }, { id: r07IdA });
 check('R07: Legacy-IDs bleiben der neuen ID zugeordnet', JSON.stringify(r07Merged) === JSON.stringify(['legacy-uuid-2', 'legacy-uuid-1']));
@@ -789,6 +797,169 @@ const firstDeviation = REPERTOIRE_LINES[0].deviations[0];
 const secondDeviation = REPERTOIRE_LINES[0].deviations[1];
 const forcedTask = newPractice.tasks.find(task => task.lineId === REPERTOIRE_LINES[0].id)!;
 check('Gemischte Runde injiziert nur die gewählte Abweichung', practice.practiceDeviationCandidates([firstDeviation, secondDeviation], forcedTask, REPERTOIRE_LINES[0].id).length === 1 && practice.practiceDeviationCandidates([firstDeviation], forcedTask, 'other-line').length === 0);
+
+section('repairAlternatingPovAnalysis — Zwangs­züge in der Genauigkeit');
+const makeAlternatingBugGame = (options: { allWhiteForced: boolean }): GameAnalysis => {
+  const initialEval: EngineEvalResult = {
+    scoreCp: 220,
+    bestMoveUci: 'd2d4',
+    pv: ['d2d4'],
+    depth: 14,
+    actualDepth: 14,
+    status: 'complete',
+  };
+  const moves: MoveAnalysis[] = Array.from({ length: 14 }, (_, idx) => {
+    const ply = idx + 1;
+    const color: 'w' | 'b' = ply % 2 === 1 ? 'w' : 'b';
+    // True eval drops cleanly to +80 on ply 1 and stays +80; odd plies stored inverted (-80) by pre-v2 POV bug.
+    const rawCp = ply % 2 === 1 ? -80 : 80;
+    const isForced = color === 'w' && (options.allWhiteForced || ply > 1);
+    const prevTrueCp = idx === 0 ? 220 : 80;
+    const evalBefore: EngineEvalResult = idx === 0
+      ? initialEval
+      : { scoreCp: prevTrueCp, bestMoveUci: 'e2e4', pv: ['e2e4'], depth: 14, actualDepth: 14, status: 'complete' };
+    const evalAfter: EngineEvalResult = {
+      scoreCp: rawCp,
+      bestMoveUci: 'e7e5',
+      pv: ['e7e5'],
+      depth: 14,
+      actualDepth: 14,
+      status: 'complete',
+    };
+    return {
+      ply,
+      moveNumber: Math.ceil(ply / 2),
+      color,
+      san: color === 'w' ? 'e4' : 'e5',
+      uci: color === 'w' ? 'e2e4' : 'e7e5',
+      fenBefore: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+      fenAfter: 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1',
+      evalBefore,
+      evalAfter,
+      bestMoveUci: 'd2d4',
+      bestMoveSan: 'd4',
+      quality: 'good',
+      comment: '',
+      winChanceBefore: 50,
+      winChanceAfter: 50,
+      winChanceDrop: 0,
+      isForced,
+      isBook: false,
+      isCheckmate: false,
+    };
+  });
+
+  return {
+    id: 'game_pov_forced_test',
+    pgn: '1. e4 e5',
+    white: 'Alice',
+    black: 'Bob',
+    result: '1/2-1/2',
+    date: '2025.09.01',
+    timeControl: '600',
+    event: 'Test',
+    site: 'Local',
+    analyzedAt: Date.now(),
+    engineDepth: 14,
+    accuracyWhite: 0,
+    accuracyBlack: 0,
+    summaryWhite: { brilliant: 0, great: 0, best: 0, excellent: 0, good: 7, book: 0, inaccuracy: 0, mistake: 0, blunder: 0, miss: 0 },
+    summaryBlack: { brilliant: 0, great: 0, best: 0, excellent: 0, good: 7, book: 0, inaccuracy: 0, mistake: 0, blunder: 0, miss: 0 },
+    moves,
+    analysisVersion: 1,
+  };
+};
+
+const repairedAllForcedWhite = repairAlternatingPovAnalysis(makeAlternatingBugGame({ allWhiteForced: true }));
+check('repairAlternatingPov: alle Weiß-Züge erzwungen → accuracyWhite ist 100 (nicht 0)', repairedAllForcedWhite !== null && repairedAllForcedWhite.accuracyWhite === 100 && repairedAllForcedWhite.summaryWhite.best === 7, repairedAllForcedWhite?.accuracyWhite);
+
+const mixedForcedGame = makeAlternatingBugGame({ allWhiteForced: false });
+const repairedMixedForced = repairAlternatingPovAnalysis(mixedForcedGame);
+const expectedFirstDrop = Math.max(0, getPlayerWinChance(mixedForcedGame.moves[0].evalBefore, 'w') - getPlayerWinChance({ ...mixedForcedGame.moves[0].evalAfter, scoreCp: 80 }, 'w'));
+const expectedWhiteAcc = Math.round(calculateMoveAccuracy(expectedFirstDrop) * 10) / 10;
+check('repairAlternatingPov: schließt isForced-Züge aus Genauigkeit aus', repairedMixedForced !== null && repairedMixedForced.accuracyWhite === expectedWhiteAcc && repairedMixedForced.accuracyWhite < 100, { got: repairedMixedForced?.accuracyWhite, expected: expectedWhiteAcc });
+
+section('PC ↔ Handy LAN-Sync Merge (Fehlerkarten, Repertoires, Partien)');
+const lanMerge = require('../src/utils/lanSyncMerge') as typeof import('../src/utils/lanSyncMerge');
+const chessTypesForLan = require('../src/types/chess') as typeof import('../src/types/chess');
+
+const pcReviews: import('../src/utils/reviews').ReviewStore = {
+  version: 1,
+  reviews: {
+    'game_1:5': { key: 'game_1:5', dueAt: T0 + 1000, intervalIdx: 1, lapses: 0, helps: 0, attempts: 1, correct: 1, spacedCorrect: 1, lastResult: 'correct', lastReviewedAt: T0 - 5000 },
+    'game_2:9': { key: 'game_2:9', dueAt: T0 + 86_400_000, intervalIdx: 2, lapses: 0, helps: 0, attempts: 2, correct: 2, spacedCorrect: 2, lastResult: 'correct', lastReviewedAt: T0 + 1000 },
+  },
+};
+const phoneReviews: import('../src/utils/reviews').ReviewStore = {
+  version: 1,
+  reviews: {
+    'game_1:5': { key: 'game_1:5', dueAt: T0 + 3 * 86_400_000, intervalIdx: 3, lapses: 0, helps: 0, attempts: 2, correct: 2, spacedCorrect: 2, lastResult: 'correct', lastReviewedAt: T0 + 2000 },
+    'game_3:11': { key: 'game_3:11', dueAt: T0 + 600_000, intervalIdx: 0, lapses: 1, helps: 0, attempts: 1, correct: 0, spacedCorrect: 0, lastResult: 'wrong', lastReviewedAt: T0 + 3000 },
+  },
+};
+const mergedStores = lanMerge.mergeReviewStores(pcReviews, phoneReviews);
+check(
+  'LAN-Sync Merge: jüngerer Handy-Review gewinnt für game_1:5, PC-Review bleibt für game_2:9, Handy-Karte game_3:11 ergänzt',
+  mergedStores.store.reviews['game_1:5']?.intervalIdx === 3 &&
+    mergedStores.store.reviews['game_1:5']?.attempts === 2 &&
+    mergedStores.store.reviews['game_2:9']?.intervalIdx === 2 &&
+    mergedStores.store.reviews['game_3:11']?.lapses === 1 &&
+    mergedStores.updatedCount === 2,
+  mergedStores,
+);
+
+const pcSettings = chessTypesForLan.normalizeAppSettings({ ...chessTypesForLan.APP_SETTINGS_DEFAULTS, profileId: 'prof-pc-1', playerName: 'MaxChess', chessComUsername: 'max_cc', stockfishPath: 'C:\\engine\\stockfish.exe' });
+const phoneSettings = chessTypesForLan.normalizeAppSettings({ ...chessTypesForLan.APP_SETTINGS_DEFAULTS, profileId: 'prof-phone-9', playerName: 'Mein Profil', lichessUsername: 'max_li', stockfishPath: 'Offline' });
+const pcGame = makeAlternatingBugGame({ allWhiteForced: false });
+const phoneOnlyGame: GameAnalysis = { ...pcGame, id: 'game_phone_only', date: '2026.02.02' };
+
+const fullMerge = lanMerge.mergeSyncPayloads(
+  {
+    format: 'personal-chess-analyzer-lan-sync',
+    version: 1,
+    sentAt: new Date(T0).toISOString(),
+    deviceName: 'Windows-PC',
+    games: [pcGame],
+    settings: pcSettings,
+    learningStorage: {
+      'personal-chess-analyzer-reviews-v1:prof-pc-1': JSON.stringify(pcReviews),
+      'personal-chess-analyzer-repertoires-v2:prof-pc-1': JSON.stringify(['course:caro-kann']),
+    },
+  },
+  {
+    format: 'personal-chess-analyzer-lan-sync',
+    version: 1,
+    sentAt: new Date(T0 + 5000).toISOString(),
+    deviceName: 'Android-Handy',
+    games: [pcGame, phoneOnlyGame],
+    settings: phoneSettings,
+    learningStorage: {
+      'personal-chess-analyzer-reviews-v1:prof-phone-9': JSON.stringify(phoneReviews),
+      'personal-chess-analyzer-repertoires-v2:prof-phone-9': JSON.stringify(['course:slav']),
+    },
+  },
+);
+
+const mergedRevRaw = fullMerge.mergedPayload.learningStorage['personal-chess-analyzer-reviews-v1:prof-pc-1'];
+const mergedRepRaw = fullMerge.mergedPayload.learningStorage['personal-chess-analyzer-repertoires-v2:prof-pc-1'];
+const mergedRevObj = JSON.parse(mergedRevRaw || '{}') as import('../src/utils/reviews').ReviewStore;
+const mergedRepArr = JSON.parse(mergedRepRaw || '[]') as string[];
+
+check(
+  'LAN-Sync Payload: vereint unterschiedliche profileIds, behält PC stockfishPath, übernimmt Konten & Partien',
+  fullMerge.mergedPayload.settings.profileId === 'prof-pc-1' &&
+    fullMerge.mergedPayload.settings.playerName === 'MaxChess' &&
+    fullMerge.mergedPayload.settings.chessComUsername === 'max_cc' &&
+    fullMerge.mergedPayload.settings.lichessUsername === 'max_li' &&
+    fullMerge.mergedPayload.settings.stockfishPath === 'C:\\engine\\stockfish.exe' &&
+    fullMerge.summary.gamesAdded === 1 &&
+    fullMerge.summary.totalGames === 2 &&
+    Object.keys(mergedRevObj.reviews).length === 3 &&
+    mergedRevObj.reviews['game_1:5']?.intervalIdx === 3 &&
+    mergedRepArr.includes('course:caro-kann') &&
+    mergedRepArr.includes('course:slav'),
+  fullMerge.summary,
+);
 
 // ---------------------------------------------------------------------------
 console.log(`\n════════════════════════════════`);

@@ -1,11 +1,12 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { GameAnalysis, MoveAnalysis, MoveQuality } from '../types/chess';
-import { formatEval, reviewBadgeQuality } from '../utils/analysis';
+import { formatEval, moveCategory, reviewBadgeQuality } from '../utils/analysis';
 import { QualityBadge } from './QualityBadge';
 import { qualityAppearance } from '../utils/moveQuality';
 import { MoveQualitySummary } from './MoveQualitySummary';
 import { reviewMoveRows } from '../utils/reviewPresentation';
 import { resolvePlayerColor } from '../utils/moveInsights';
+import { isReliableGame, isReliableGameMove } from '../utils/evaluationReliability';
 import {
   ChevronLeft,
   ChevronRight,
@@ -17,6 +18,10 @@ import {
   RefreshCcw,
   Sparkles,
   Dumbbell,
+  Cpu,
+  List,
+  BarChart3,
+  X,
 } from 'lucide-react';
 
 interface ReviewPanelProps {
@@ -29,6 +34,13 @@ interface ReviewPanelProps {
   isPlaying: boolean;
   onTogglePlay: () => void;
   onReanalyze: () => void;
+  onExplore: (anchorPly: number, line: string[], label: string, autoplay?: boolean) => void;
+  onAskAiCoach?: () => void;
+  onToggleAiCoach?: () => void;
+  isAiCoachOpen?: boolean;
+  topMovesNode?: React.ReactNode;
+  evalChartNode?: React.ReactNode;
+  isCompactLayout?: boolean;
 }
 
 const QualityPill: React.FC<{ quality: MoveQuality }> = ({ quality }) => {
@@ -44,6 +56,8 @@ const MoveQualityMark: React.FC<{ quality: MoveQuality; title?: string }> = ({ q
   return <QualityBadge quality={quality} className="move-quality-mark" title={title} />;
 };
 
+type MobileSheetTab = 'engine' | 'moves' | 'info' | null;
+
 export const ReviewPanel: React.FC<ReviewPanelProps> = ({
   game,
   targetPlayer,
@@ -54,268 +68,547 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
   isPlaying,
   onTogglePlay,
   onReanalyze,
+  onExplore,
+  onAskAiCoach,
+  onToggleAiCoach,
+  isAiCoachOpen = false,
+  topMovesNode,
+  evalChartNode,
+  isCompactLayout = false,
 }) => {
-  const currentMove: MoveAnalysis | undefined = currentPly > 0 ? game.moves[currentPly - 1] : undefined;
+  const [mobileSheet, setMobileSheet] = useState<MobileSheetTab>(null);
+  const ribbonRef = useRef<HTMLDivElement>(null);
 
-  const playerColor = resolvePlayerColor(game.white, game.black, targetPlayer);
+  const currentMove: MoveAnalysis | undefined = currentPly > 0 ? game.moves[currentPly - 1] : undefined;
+  const reliable = isReliableGame(game);
+
+  const playerColor = resolvePlayerColor(game.white, game.black, targetPlayer, game.site);
   const playerMistakes = game.moves.filter(
-    (m) => (m.quality === 'mistake' || m.quality === 'blunder') && playerColor && m.color === playerColor
+    (m) => isReliableGameMove(game, m) && ['mistake', 'blunder', 'miss'].includes(moveCategory(m)) && playerColor && m.color === playerColor
   );
   const moveRows = reviewMoveRows(game.moves);
 
-  return (
-    <div className="analysis-panel">
-      {/* Game Header */}
-      <div style={{ padding: '16px 18px', borderBottom: '1px solid #2b2922', background: '#24231e' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-          <span style={{ fontSize: '0.8rem', color: '#a8a6a0', fontWeight: 600 }}>
-            {game.openingName || game.eco} • {game.date}
-          </span>
-          <span style={{ fontSize: '0.85rem', fontWeight: 800, color: '#81b64c' }}>
-            {game.result}
-          </span>
+  // Horizontal move ribbon auto-centering without scrolling outer layout containers
+  useEffect(() => {
+    const ribbon = ribbonRef.current;
+    if (!ribbon) return;
+    const active = ribbon.querySelector<HTMLElement>('[data-ribbon-active="true"]');
+    if (!active) return;
+    const targetLeft = active.offsetLeft - ribbon.clientWidth / 2 + active.offsetWidth / 2;
+    ribbon.scrollTo({ left: Math.max(0, targetLeft), behavior: 'smooth' });
+  }, [currentPly, game.id]);
+
+  // Close sheet when switching games
+  useEffect(() => {
+    setMobileSheet(null);
+  }, [game.id]);
+
+  const toggleMobileSheet = (tab: Exclude<MobileSheetTab, null>) => {
+    setMobileSheet((prev) => (prev === tab ? null : tab));
+  };
+
+  const renderMoveTable = (closeSheetOnPick = false) => (
+    <div style={{ display: 'grid', gridTemplateColumns: '34px 1fr 1fr', gap: closeSheetOnPick ? '4px' : '2px 4px', fontSize: closeSheetOnPick ? '0.85rem' : '0.8rem' }}>
+      {moveRows.map((row, moveIdx) => {
+        const whiteMove = row.white?.move;
+        const blackMove = row.black?.move;
+        const isWhiteActive = currentPly === row.white?.ply;
+        const isBlackActive = currentPly === row.black?.ply;
+
+        return (
+          <React.Fragment key={moveIdx}>
+            <div style={{ color: '#7d7b74', fontWeight: 600, padding: closeSheetOnPick ? '4px 0' : '2px 0' }}>
+              {row.number}.
+            </div>
+
+            <div
+              style={{
+                padding: closeSheetOnPick ? '4px 8px' : '2px 6px',
+                borderRadius: '5px',
+                cursor: 'pointer',
+                background: isWhiteActive ? '#3a372f' : 'transparent',
+                color: isWhiteActive ? '#ffffff' : '#e3e1dc',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                fontWeight: isWhiteActive ? 700 : 500,
+              }}
+              onClick={() => {
+                if (row.white) {
+                  onSelectPly(row.white.ply);
+                  if (closeSheetOnPick) setMobileSheet(null);
+                }
+              }}
+            >
+              <span className="review-move-san">{whiteMove?.san}</span>
+              {whiteMove && isReliableGameMove(game, whiteMove) && (
+                <span className="move-quality-marks">
+                  <MoveQualityMark quality={reviewBadgeQuality(whiteMove)} title={whiteMove.openingAnnotation} />
+                  {moveCategory(whiteMove) !== 'miss' && whiteMove.openingAnnotation && (whiteMove.quality === 'mistake' || whiteMove.quality === 'blunder')
+                    ? <MoveQualityMark quality={whiteMove.quality} /> : null}
+                </span>
+              )}
+            </div>
+
+            <div
+              style={{
+                padding: closeSheetOnPick ? '4px 8px' : '2px 6px',
+                borderRadius: '5px',
+                cursor: blackMove ? 'pointer' : 'default',
+                background: isBlackActive ? '#3a372f' : 'transparent',
+                color: isBlackActive ? '#ffffff' : '#e3e1dc',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                fontWeight: isBlackActive ? 700 : 500,
+              }}
+              onClick={() => {
+                if (row.black) {
+                  onSelectPly(row.black.ply);
+                  if (closeSheetOnPick) setMobileSheet(null);
+                }
+              }}
+            >
+              <span className="review-move-san">{blackMove?.san}</span>
+              {blackMove && isReliableGameMove(game, blackMove) && (
+                <span className="move-quality-marks">
+                  <MoveQualityMark quality={reviewBadgeQuality(blackMove)} title={blackMove.openingAnnotation} />
+                  {moveCategory(blackMove) !== 'miss' && blackMove.openingAnnotation && (blackMove.quality === 'mistake' || blackMove.quality === 'blunder')
+                    ? <MoveQualityMark quality={blackMove.quality} /> : null}
+                </span>
+              )}
+            </div>
+          </React.Fragment>
+        );
+      })}
+    </div>
+  );
+
+  const renderPlayersAndActions = () => (
+    <>
+      <div className="review-players-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+        <div style={{ background: '#161512', padding: '8px 10px', borderRadius: '8px', border: '1px solid #3a372f' }}>
+          <div style={{ fontSize: '0.76rem', color: '#a8a6a0', display: 'flex', justifyContent: 'space-between' }}>
+            <span>♔ Weiß</span>
+            {game.whiteElo && <span>{game.whiteElo}</span>}
+          </div>
+          <div style={{ fontWeight: 700, fontSize: '0.9rem', color: '#ffffff', margin: '2px 0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {game.white}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <span style={{ fontSize: '1.05rem', fontWeight: 800, color: '#81b64c' }}>
+              {reliable ? `${game.accuracyWhite}%` : '—'}
+            </span>
+            <span style={{ fontSize: '0.7rem', color: '#a8a6a0' }}>Genauigkeit</span>
+          </div>
         </div>
+
+        <div style={{ background: '#161512', padding: '8px 10px', borderRadius: '8px', border: '1px solid #3a372f' }}>
+          <div style={{ fontSize: '0.76rem', color: '#a8a6a0', display: 'flex', justifyContent: 'space-between' }}>
+            <span>♚ Schwarz</span>
+            {game.blackElo && <span>{game.blackElo}</span>}
+          </div>
+          <div style={{ fontWeight: 700, fontSize: '0.9rem', color: '#ffffff', margin: '2px 0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {game.black}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <span style={{ fontSize: '1.05rem', fontWeight: 800, color: '#81b64c' }}>
+              {reliable ? `${game.accuracyBlack}%` : '—'}
+            </span>
+            <span style={{ fontSize: '0.7rem', color: '#a8a6a0' }}>Genauigkeit</span>
+          </div>
+        </div>
+      </div>
+
+      <div style={{ display: 'flex', gap: '8px', marginTop: '10px', flexWrap: 'wrap' }}>
         <button
           className="btn-secondary"
           onClick={onReanalyze}
-          style={{ width: '100%', marginBottom: '12px', padding: '7px 10px', fontSize: '0.8rem' }}
+          style={{ flex: '1 1 160px', padding: '7px 10px', fontSize: '0.8rem' }}
         >
           <RefreshCcw size={14} />
           <span>Mit Stockfish neu analysieren</span>
         </button>
 
-        {/* Players & Accuracy Scores */}
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-          {/* White Player */}
-          <div style={{ background: '#161512', padding: '8px 12px', borderRadius: '8px', border: '1px solid #3a372f' }}>
-            <div style={{ fontSize: '0.78rem', color: '#a8a6a0', display: 'flex', justifyContent: 'space-between' }}>
-              <span>♔ Weiß</span>
-              {game.whiteElo && <span>{game.whiteElo}</span>}
-            </div>
-            <div style={{ fontWeight: 700, fontSize: '0.95rem', color: '#ffffff', margin: '2px 0' }}>
-              {game.white}
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <span style={{ fontSize: '1.1rem', fontWeight: 800, color: '#81b64c' }}>
-                {game.accuracyWhite}%
-              </span>
-              <span style={{ fontSize: '0.7rem', color: '#a8a6a0' }}>Genauigkeit</span>
-            </div>
-          </div>
-
-          {/* Black Player */}
-          <div style={{ background: '#161512', padding: '8px 12px', borderRadius: '8px', border: '1px solid #3a372f' }}>
-            <div style={{ fontSize: '0.78rem', color: '#a8a6a0', display: 'flex', justifyContent: 'space-between' }}>
-              <span>♚ Schwarz</span>
-              {game.blackElo && <span>{game.blackElo}</span>}
-            </div>
-            <div style={{ fontWeight: 700, fontSize: '0.95rem', color: '#ffffff', margin: '2px 0' }}>
-              {game.black}
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <span style={{ fontSize: '1.1rem', fontWeight: 800, color: '#81b64c' }}>
-                {game.accuracyBlack}%
-              </span>
-              <span style={{ fontSize: '0.7rem', color: '#a8a6a0' }}>Genauigkeit</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Training CTA Button */}
         {playerMistakes.length > 0 && (
           <button
             className="btn-primary"
-            style={{ width: '100%', marginTop: '12px', padding: '9px 14px', fontSize: '0.86rem' }}
-            onClick={onStartTraining}
+            style={{ flex: '1 1 160px', padding: '7px 12px', fontSize: '0.82rem' }}
+            onClick={() => { setMobileSheet(null); onStartTraining(); }}
           >
-            <Dumbbell size={16} />
-            Fehler trainieren ({playerMistakes.length} Patzer / Fehler)
+            <Dumbbell size={15} />
+            Fehler und Chancen trainieren ({playerMistakes.length})
           </button>
         )}
       </div>
+    </>
+  );
 
-      <MoveQualitySummary moves={game.moves} />
-
-      {/* Move Quality Review Box (Active Move) */}
-      <div className="review-current-move" style={{ padding: '14px 18px', borderBottom: '1px solid #2b2922', background: '#24231e', minHeight: '94px' }}>
-        {currentMove ? (
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px', marginBottom: '6px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                <QualityPill quality={reviewBadgeQuality(currentMove)} />
-                {(currentMove.openingAnnotation || currentMove.missedOpportunity) && (currentMove.quality === 'mistake' || currentMove.quality === 'blunder' || currentMove.quality === 'inaccuracy') && (
-                  <QualityPill quality={currentMove.quality} />
-                )}
-                <span style={{ fontWeight: 700, fontSize: '0.95rem' }}>
-                  {currentMove.moveNumber}.{currentMove.color === 'w' ? '' : '..'}{' '}
-                  {currentMove.san}
-                </span>
-              </div>
-              <span style={{ fontSize: '0.85rem', fontWeight: 700, color: '#cbc9c4' }}>
-                Eval: {formatEval(currentMove.evalAfter.scoreCp, currentMove.evalAfter.mate)}
+  const renderCurrentMoveBox = (insideSheet = false) => (
+    <div className="review-current-move">
+      {currentMove ? (
+        <div>
+          <div className="review-current-move-top">
+            <div className="review-current-move-badges">
+              {isReliableGameMove(game, currentMove) ? <QualityPill quality={reviewBadgeQuality(currentMove)} /> : <span>Bewertung unsicher</span>}
+              {isReliableGameMove(game, currentMove) && moveCategory(currentMove) !== 'miss' && currentMove.openingAnnotation && (currentMove.quality === 'mistake' || currentMove.quality === 'blunder' || currentMove.quality === 'inaccuracy') && (
+                <QualityPill quality={currentMove.quality} />
+              )}
+              <span className="review-current-san">
+                {currentMove.moveNumber}.{currentMove.color === 'w' ? '' : '..'}{' '}
+                {currentMove.san}
               </span>
             </div>
+            <span className="review-current-eval">
+              {isReliableGameMove(game, currentMove) ? formatEval(currentMove.evalAfter.scoreCp, currentMove.evalAfter.mate) : 'Vorläufig'}
+            </span>
+          </div>
 
-            <div style={{ fontSize: '0.82rem', color: '#bcbab4', lineHeight: '1.3' }}>
-              {currentMove.openingAnnotation
-                ? `${currentMove.openingAnnotation}${currentMove.quality === 'mistake' || currentMove.quality === 'blunder' ? ` · ${currentMove.comment || ''}` : ''}`
-                : currentMove.comment}
-              {currentMove.missedOpportunity && <div style={{ marginTop: '5px', color: 'var(--color-miss)' }}>{currentMove.missedOpportunity.description}</div>}
-            </div>
+          {currentMove.openingAnnotation && (
+            <div className="review-current-note">{currentMove.openingAnnotation}</div>
+          )}
 
-            {currentMove.evalBefore.bestMoveUci && currentMove.evalBefore.bestMoveUci !== currentMove.uci &&
-              (currentMove.quality === 'mistake' || currentMove.quality === 'blunder' ||
-                (!currentMove.openingAnnotation && currentMove.quality !== 'best' && currentMove.quality !== 'book')) && (
-              <div style={{ marginTop: '6px', fontSize: '0.8rem', color: '#81b64c', fontWeight: 600 }}>
-                💡 Besser vor diesem Zug: {currentMove.evalBefore.bestMoveUci} (
-                {formatEval(currentMove.evalBefore.scoreCp, currentMove.evalBefore.mate)})
-                <button
-                  type="button"
-                  onClick={() => onSelectPly(currentPly - 1)}
-                  style={{ marginLeft: '8px', border: 0, padding: 0, background: 'none', color: 'inherit', font: 'inherit', textDecoration: 'underline', cursor: 'pointer' }}
-                >
-                  Stellung davor zeigen
-                </button>
-              </div>
+          <div className="review-compare-actions">
+            {currentMove.evalAfter.pv.length > 0 && (
+              <button
+                className="btn-secondary"
+                onClick={() => {
+                  if (insideSheet) setMobileSheet(null);
+                  onExplore(currentPly - 1, [currentMove.uci, ...currentMove.evalAfter.pv], 'Partiezug + Gegnerantwort', true);
+                }}
+              >
+                Partiezug und Antwort prüfen
+              </button>
+            )}
+            {currentMove.evalBefore.pv.length > 0 && currentMove.evalBefore.bestMoveUci !== currentMove.uci && (
+              <button
+                className="btn-secondary"
+                onClick={() => {
+                  if (insideSheet) setMobileSheet(null);
+                  onExplore(currentPly - 1, currentMove.evalBefore.pv, 'Enginealternative', true);
+                }}
+              >
+                Alternative vergleichen
+              </button>
+            )}
+            {!isCompactLayout && !insideSheet && onAskAiCoach && (
+              <button
+                type="button"
+                className="btn-ai-coach"
+                onClick={onAskAiCoach}
+                title="Zug mit Antigravity KI (Hydrogen/Neon) in einfachen Schachregeln erklären lassen"
+              >
+                <Sparkles size={13} />
+                <span>Zug erklären (KI)</span>
+              </button>
             )}
           </div>
-        ) : (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#a8a6a0', fontSize: '0.85rem' }}>
-            <Sparkles size={18} color="#81b64c" />
-            <span>Klicke auf einen Zug oder navigiere mit den Pfeilen zur Analyse.</span>
+        </div>
+      ) : (
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', color: '#a8a6a0', fontSize: '0.82rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+            <Sparkles size={16} color="#81b64c" style={{ flexShrink: 0 }} />
+            <span>Wähle einen Zug in der Liste oder ziehe direkt am Brett.</span>
           </div>
-        )}
-      </div>
+          {!isCompactLayout && !insideSheet && onAskAiCoach && (
+            <button
+              type="button"
+              className="btn-ai-coach"
+              onClick={onAskAiCoach}
+              title="Stellung mit Antigravity KI (Hydrogen/Neon) erklären lassen"
+            >
+              <Sparkles size={13} />
+              <span>KI-Erklärung</span>
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
 
-      {/* Move List Table */}
-      <div className="review-move-list" style={{ flex: 1, overflowY: 'auto', padding: '8px 12px' }}>
-        <div style={{ display: 'grid', gridTemplateColumns: '40px 1fr 1fr', gap: '4px', fontSize: '0.85rem' }}>
-          {moveRows.map((row, moveIdx) => {
-            const whiteMove = row.white?.move;
-            const blackMove = row.black?.move;
-            const isWhiteActive = currentPly === row.white?.ply;
-            const isBlackActive = currentPly === row.black?.ply;
+  const atEnd = currentPly >= game.moves.length;
 
+  return (
+    <div className="analysis-panel">
+      {/* Compact Chess.com-style Inline Move Ribbon Directly Under Board on Mobile */}
+      <div className="review-move-ribbon-row">
+        <div className="review-move-ribbon" ref={ribbonRef} aria-label="Schnelle Zugleiste">
+          <button
+            type="button"
+            className={`review-ribbon-chip ${currentPly === 0 ? 'active' : ''}`}
+            data-ribbon-active={currentPly === 0 ? 'true' : undefined}
+            onClick={() => onSelectPly(0)}
+          >
+            Start
+          </button>
+          {game.moves.map((m) => {
+            const isActive = currentPly === m.ply;
             return (
-              <React.Fragment key={moveIdx}>
-                {/* Move Number */}
-                <div style={{ color: '#7d7b74', fontWeight: 600, padding: '4px 0' }}>
-                  {row.number}.
-                </div>
-
-                {/* White Move */}
-                <div
-                  style={{
-                    padding: '4px 8px',
-                    borderRadius: '5px',
-                    cursor: 'pointer',
-                    background: isWhiteActive ? '#3a372f' : 'transparent',
-                    color: isWhiteActive ? '#ffffff' : '#e3e1dc',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    fontWeight: isWhiteActive ? 700 : 500,
-                  }}
-                  onClick={() => row.white && onSelectPly(row.white.ply)}
-                >
-                  <span className="review-move-san">{whiteMove?.san}</span>
-                  {whiteMove && (
-                    <span className="move-quality-marks">
-                      <MoveQualityMark quality={reviewBadgeQuality(whiteMove)} title={whiteMove.openingAnnotation} />
-                      {whiteMove.openingAnnotation && (whiteMove.quality === 'mistake' || whiteMove.quality === 'blunder')
-                        ? <MoveQualityMark quality={whiteMove.quality} /> : null}
-                    </span>
-                  )}
-                </div>
-
-                {/* Black Move */}
-                <div
-                  style={{
-                    padding: '4px 8px',
-                    borderRadius: '5px',
-                    cursor: blackMove ? 'pointer' : 'default',
-                    background: isBlackActive ? '#3a372f' : 'transparent',
-                    color: isBlackActive ? '#ffffff' : '#e3e1dc',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    fontWeight: isBlackActive ? 700 : 500,
-                  }}
-                  onClick={() => row.black && onSelectPly(row.black.ply)}
-                >
-                  <span className="review-move-san">{blackMove?.san}</span>
-                  {blackMove && (
-                    <span className="move-quality-marks">
-                      <MoveQualityMark quality={reviewBadgeQuality(blackMove)} title={blackMove.openingAnnotation} />
-                      {blackMove.openingAnnotation && (blackMove.quality === 'mistake' || blackMove.quality === 'blunder')
-                        ? <MoveQualityMark quality={blackMove.quality} /> : null}
-                    </span>
-                  )}
-                </div>
-              </React.Fragment>
+              <button
+                type="button"
+                key={m.ply}
+                className={`review-ribbon-chip ${isActive ? 'active' : ''}`}
+                data-ribbon-active={isActive ? 'true' : undefined}
+                onClick={() => onSelectPly(m.ply)}
+              >
+                {m.color === 'w' && <span className="review-ribbon-num">{m.moveNumber}.</span>}
+                <span>{m.san}</span>
+              </button>
             );
           })}
         </div>
       </div>
 
-      {/* Navigation Controls Toolbar */}
-      <div
-        style={{
-          padding: '10px 16px',
-          borderTop: '1px solid #2b2922',
-          background: '#24231e',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-        }}
-      >
-        <div style={{ display: 'flex', gap: '6px' }}>
-          <button
-            className="btn-icon"
-            onClick={() => onSelectPly(0)}
-            disabled={currentPly === 0}
-            title="Zum Anfang"
-          >
-            <ChevronsLeft size={18} />
-          </button>
-          <button
-            className="btn-icon"
-            onClick={() => onSelectPly(Math.max(0, currentPly - 1))}
-            disabled={currentPly === 0}
-            title="Vorheriger Zug (Pfeil Links)"
-          >
-            <ChevronLeft size={18} />
-          </button>
-          <button
-            className="btn-icon"
-            onClick={onTogglePlay}
-            title={isPlaying ? 'Pause' : 'Autoplay'}
-          >
-            {isPlaying ? <Pause size={18} /> : <Play size={18} />}
-          </button>
-          <button
-            className="btn-icon"
-            onClick={() => onSelectPly(Math.min(game.moves.length, currentPly + 1))}
-            disabled={currentPly === game.moves.length}
-            title="Nächster Zug (Pfeil Rechts)"
-          >
-            <ChevronRight size={18} />
-          </button>
-          <button
-            className="btn-icon"
-            onClick={() => onSelectPly(game.moves.length)}
-            disabled={currentPly === game.moves.length}
-            title="Zum Ende"
-          >
-            <ChevronsRight size={18} />
-          </button>
+      {/* Desktop Header (Permanent Accuracy & Actions) */}
+      <div className="review-panel-header">
+        {!reliable && (
+          <p className="analysis-warning" role="status" style={{ marginBottom: '6px' }}>
+            Analyse unvollständig oder zu flach für belastbare Lernurteile. Bitte mit mindestens Tiefe 12 neu analysieren.
+          </p>
+        )}
+        <div className="review-header-summary-row">
+          <div className="review-header-meta">
+            <span className="review-header-opening" title={`${game.openingName || game.eco} • ${game.date}`}>
+              {game.openingName || game.eco} • {game.date}
+            </span>
+            <span className="review-header-result">{game.result}</span>
+          </div>
+          <div className="review-header-actions-mini">
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              onClick={onReanalyze}
+              title="Mit Stockfish neu analysieren"
+            >
+              <RefreshCcw size={13} />
+              <span>Neu</span>
+            </button>
+            {!isCompactLayout && (onToggleAiCoach || onAskAiCoach) && (
+              <button
+                type="button"
+                className={`btn-secondary btn-sm btn-ai-coach-mini ${isAiCoachOpen ? 'active' : ''}`}
+                onClick={onToggleAiCoach || onAskAiCoach}
+                title="KI-Zugerklärung öffnen/schließen (nur Desktop)"
+              >
+                <Sparkles size={13} />
+                <span>KI</span>
+              </button>
+            )}
+            {playerMistakes.length > 0 && (
+              <button
+                type="button"
+                className="btn-primary btn-sm"
+                onClick={onStartTraining}
+                title={`Fehler trainieren (${playerMistakes.length})`}
+              >
+                <Dumbbell size={14} />
+                <span>Trainieren ({playerMistakes.length})</span>
+              </button>
+            )}
+          </div>
         </div>
 
-        <button className="btn-secondary" onClick={onFlipBoard} title="Brett drehen">
-          <RotateCcw size={16} />
-          <span>Drehen</span>
-        </button>
+        <div className="review-desktop-accuracy-strip">
+          <div className="review-accuracy-mini-card">
+            <span className="review-accuracy-name">♔ {game.white}</span>
+            <strong className="review-accuracy-pct">{reliable ? `${game.accuracyWhite}%` : '—'}</strong>
+          </div>
+          <div className="review-accuracy-mini-card">
+            <span className="review-accuracy-name">♚ {game.black}</span>
+            <strong className="review-accuracy-pct">{reliable ? `${game.accuracyBlack}%` : '—'}</strong>
+          </div>
+        </div>
+
+        <div style={{ marginTop: '6px', borderRadius: '7px', overflow: 'hidden', border: '1px solid #2b2922' }}>
+          <MoveQualitySummary moves={game.moves.filter(move => isReliableGameMove(game, move))} />
+        </div>
       </div>
+
+      {/* Move Quality Review Box (Desktop only — Mobile matches clean screenshot without card above board) */}
+      {!isCompactLayout && renderCurrentMoveBox(false)}
+
+      {/* Desktop Inline Scrollable Move List */}
+      <div className="review-move-list review-move-list-desktop">
+        {renderMoveTable(false)}
+      </div>
+
+      {/* Navigation Controls Toolbar (Desktop) OR Spaced Mobile Controls (Large Prev/Next + Tool Row) */}
+      {isCompactLayout ? (
+        <div className="review-mobile-actions" aria-label="Analyse-Aktionen">
+          <div className="review-mobile-nav-pair">
+            <button
+              type="button"
+              className="btn-secondary review-mobile-step-btn"
+              onClick={() => onSelectPly(Math.max(0, currentPly - 1))}
+              disabled={currentPly === 0}
+              aria-label="Zurück"
+            >
+              <ChevronLeft size={20} />
+              <span>Zurück</span>
+            </button>
+            <button
+              type="button"
+              className="btn-secondary review-mobile-step-btn"
+              onClick={() => onSelectPly(Math.min(game.moves.length, currentPly + 1))}
+              disabled={atEnd}
+              aria-label="Vor"
+            >
+              <span>Vor</span>
+              <ChevronRight size={20} />
+            </button>
+          </div>
+          <div className="review-mobile-tools-row">
+            <button
+              type="button"
+              className={`review-mobile-action-btn ${mobileSheet === 'engine' ? 'active' : ''}`}
+              aria-expanded={mobileSheet === 'engine'}
+              onClick={() => toggleMobileSheet('engine')}
+            >
+              <Cpu size={17} />
+              <span>Engine</span>
+            </button>
+            <button
+              type="button"
+              className={`review-mobile-action-btn ${mobileSheet === 'moves' ? 'active' : ''}`}
+              aria-expanded={mobileSheet === 'moves'}
+              onClick={() => toggleMobileSheet('moves')}
+            >
+              <List size={17} />
+              <span>Züge</span>
+            </button>
+            <button
+              type="button"
+              className={`review-mobile-action-btn ${mobileSheet === 'info' ? 'active' : ''}`}
+              aria-expanded={mobileSheet === 'info'}
+              onClick={() => toggleMobileSheet('info')}
+            >
+              <BarChart3 size={17} />
+              <span>Partie</span>
+            </button>
+            <button
+              type="button"
+              className="review-mobile-action-btn"
+              onClick={onFlipBoard}
+            >
+              <RotateCcw size={17} />
+              <span>Drehen</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="review-nav-toolbar">
+          <div style={{ display: 'flex', gap: '6px' }}>
+            <button
+              className="btn-icon"
+              onClick={() => onSelectPly(0)}
+              disabled={currentPly === 0}
+              title="Zum Anfang"
+            >
+              <ChevronsLeft size={18} />
+            </button>
+            <button
+              className="btn-icon"
+              onClick={() => onSelectPly(Math.max(0, currentPly - 1))}
+              disabled={currentPly === 0}
+              title="Vorheriger Zug (Pfeil Links)"
+            >
+              <ChevronLeft size={18} />
+            </button>
+            <button
+              className="btn-icon"
+              onClick={onTogglePlay}
+              title={isPlaying ? 'Pause' : 'Autoplay'}
+            >
+              {isPlaying ? <Pause size={18} /> : <Play size={18} />}
+            </button>
+            <button
+              className="btn-icon"
+              onClick={() => onSelectPly(Math.min(game.moves.length, currentPly + 1))}
+              disabled={currentPly === game.moves.length}
+              title="Nächster Zug (Pfeil Rechts)"
+            >
+              <ChevronRight size={18} />
+            </button>
+            <button
+              className="btn-icon"
+              onClick={() => onSelectPly(game.moves.length)}
+              disabled={currentPly === game.moves.length}
+              title="Zum Ende"
+            >
+              <ChevronsRight size={18} />
+            </button>
+          </div>
+
+          <button className="btn-secondary" onClick={onFlipBoard} title="Brett drehen">
+            <RotateCcw size={16} />
+            <span>Drehen</span>
+          </button>
+        </div>
+      )}
+
+      {/* Collapsible Mobile/Tablet Bottom Sheet Overlay */}
+      {mobileSheet && (
+        <div className="collapsible-sheet-backdrop" onClick={() => setMobileSheet(null)}>
+          <div
+            className="collapsible-sheet"
+            role="dialog"
+            aria-label={mobileSheet === 'engine' ? 'Engine Top 3' : mobileSheet === 'moves' ? 'Zugliste' : 'Partie & Verlauf'}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="collapsible-sheet-header">
+              <strong>
+                {mobileSheet === 'engine' && 'Stockfish Top 3'}
+                {mobileSheet === 'moves' && 'Züge & Variantenprüfung'}
+                {mobileSheet === 'info' && `${game.openingName || game.eco} · ${game.result}`}
+              </strong>
+              <button
+                type="button"
+                className="btn-icon"
+                aria-label="Bereich schließen"
+                onClick={() => setMobileSheet(null)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="collapsible-sheet-body">
+              {mobileSheet === 'engine' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  {topMovesNode}
+                  {renderCurrentMoveBox(true)}
+                </div>
+              )}
+              {mobileSheet === 'moves' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  <div style={{ display: 'flex', gap: '8px' }}>
+                    <button type="button" className="btn-secondary btn-sm" onClick={() => { onSelectPly(0); setMobileSheet(null); }} disabled={currentPly === 0}>
+                      <ChevronsLeft size={14} /> <span>Anfang</span>
+                    </button>
+                    <button type="button" className="btn-secondary btn-sm" onClick={onTogglePlay}>
+                      {isPlaying ? <Pause size={14} /> : <Play size={14} />} <span>{isPlaying ? 'Pause' : 'Autoplay'}</span>
+                    </button>
+                    <button type="button" className="btn-secondary btn-sm" onClick={() => { onSelectPly(game.moves.length); setMobileSheet(null); }} disabled={atEnd}>
+                      <ChevronsRight size={14} /> <span>Ende</span>
+                    </button>
+                  </div>
+                  {renderCurrentMoveBox(true)}
+                  <div className="review-move-list-sheet">
+                    {renderMoveTable(true)}
+                  </div>
+                </div>
+              )}
+              {mobileSheet === 'info' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  {!isCompactLayout && evalChartNode}
+                  {renderPlayersAndActions()}
+                  <div style={{ borderRadius: '8px', overflow: 'hidden', border: '1px solid #2b2922' }}>
+                    <MoveQualitySummary moves={game.moves.filter(move => isReliableGameMove(game, move))} />
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

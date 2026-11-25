@@ -1,6 +1,10 @@
 import React from 'react';
-import { MissedIdea, PlayerStats } from '../types/chess';
-import { Target, TrendingUp, AlertTriangle, ShieldCheck, BookOpen, Brain, Sparkles, LineChart, Timer, Gauge, Eye, Skull } from 'lucide-react';
+import { MissedIdea, OpeningFocus, PlayerStats } from '../types/chess';
+import { OpeningPhasePanel } from './OpeningPhasePanel';
+import { PerformanceStatistics } from './PerformanceStatistics';
+import { DeepDiagnosticsPanel } from './DeepDiagnosticsPanel';
+import { AnalysisList } from './AnalysisList';
+import { Target, TrendingUp, AlertTriangle, ShieldCheck, BookOpen, Brain, Sparkles, LineChart, Gauge, Eye, Skull } from 'lucide-react';
 import { MISSED_IDEA_LABELS } from '../utils/moveInsights';
 
 const IDEA_LABELS: Record<string, string> = MISSED_IDEA_LABELS;
@@ -12,18 +16,24 @@ interface AnalyticsDashboardProps {
   onOpenGameAt: (gameId: string, ply: number) => void;
   /** T18: Diagnose → Training: gefiltertes Üben (Motiv/Eröffnung). */
   onTrainMotif: (idea: MissedIdea) => void;
-  onTrainOpening: (name: string) => void;
+  onOpeningErrors: (focus: OpeningFocus, windowMoves: number) => void;
+  onOpeningResponses: (focus: OpeningFocus) => void;
+  onOpeningWindowChange: (moves: number) => Promise<void> | void;
 }
 
-export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, targetPlayer, onOpenGameAt, onTrainMotif, onTrainOpening }) => {
+export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, targetPlayer, onOpenGameAt, onTrainMotif, onOpeningErrors, onOpeningResponses, onOpeningWindowChange }) => {
   if (!stats || stats.totalGames === 0) {
     return (
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: '#a8a6a0' }}>
+      <div className="analytics-empty-state">
+        {stats?.performance && <PerformanceStatistics overview={stats.performance} openingWindow={stats.openingWindowMoves || 12} onOpenGameAt={onOpenGameAt} />}
+        <div className="analytics-empty-explanation">
         <Brain size={56} color="#81b64c" style={{ marginBottom: '16px' }} />
         <h2 style={{ color: '#ffffff', marginBottom: '8px' }}>Noch keine Analyse-Daten verfügbar</h2>
         <p style={{ maxWidth: '450px', textAlign: 'center', lineHeight: '1.5' }}>
-          Sobald du deine ersten Partien importiert und analysiert hast, wertet das System deine häufigsten Fehler-Muster (Eröffnung vs. Mittelspiel vs. Endspiel, hängende Figuren) für dich aus.
+          Für die Diagnose brauchst du eigene, vollständig analysierte Partien mit mindestens Tiefe 12.
+          Prüfe deine Kontonamen in den Einstellungen; unvollständige Analysen kannst du im Partie-Review erneut berechnen lassen.
         </p>
+        </div>
       </div>
     );
   }
@@ -37,11 +47,12 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
   const midPct = totalBlunders > 0 ? Math.round((stats.phaseDistribution.middlegameBlunders / totalBlunders) * 100) : 0;
   const endPct = totalBlunders > 0 ? Math.round((stats.phaseDistribution.endgameBlunders / totalBlunders) * 100) : 0;
 
-  const winRate = stats.totalGames > 0 ? Math.round((stats.winCount / stats.totalGames) * 100) : 0;
+  const completedGames = stats.winCount + stats.lossCount + stats.drawCount;
+  const winRate = completedGames > 0 ? Math.round((stats.winCount / completedGames) * 100) : 0;
   const blundersPerGame = stats.totalGames > 0 ? (totalBlunders / stats.totalGames).toFixed(1) : '0';
-  const weakestOpening = stats.openingsStats
-    .filter((opening) => opening.games >= 2)
-    .sort((a, b) => a.avgAccuracy - b.avgAccuracy)[0];
+  const weakestOpening = (stats.openingPhaseStats || [])
+    .filter(opening => opening.games >= 5 && opening.avgAccuracy !== null)
+    .sort((a, b) => a.avgAccuracy! - b.avgAccuracy!)[0];
 
   const pieceNames: Record<string, { label: string; icon: string }> = {
     q: { label: 'Dame', icon: '♕' },
@@ -69,9 +80,10 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
   const avgY = accToY(overallAvg);
 
   return (
-    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '20px', overflowY: 'auto', paddingRight: '6px' }}>
+    <div className="analytics-dashboard-scroll">
+      {stats.performance && <PerformanceStatistics overview={stats.performance} openingWindow={stats.openingWindowMoves || 12} onOpenGameAt={onOpenGameAt} />}
       {/* Overview Cards */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '16px' }}>
+      <div className="analytics-kpi-grid">
         {/* Total Games */}
         <div style={{ background: '#1c1b18', border: '1px solid #2e2b24', borderRadius: '10px', padding: '16px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', color: '#a8a6a0', fontSize: '0.82rem', marginBottom: '6px' }}>
@@ -90,9 +102,11 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
             <span>Erfolgsquote</span>
             <TrendingUp size={16} color="#81b64c" />
           </div>
-          <div style={{ fontSize: '1.8rem', fontWeight: 800, color: '#ffffff' }}>{winRate}%</div>
+          <div style={{ fontSize: '1.8rem', fontWeight: 800, color: '#ffffff' }}>{completedGames > 0 ? `${winRate}%` : '—'}</div>
           <div style={{ fontSize: '0.78rem', color: '#a8a6a0', marginTop: '4px' }}>
-            Gesamte Siegrate für {targetPlayer}
+            {completedGames > 0
+              ? `Gesamte Siegrate (${completedGames} beendet) für ${targetPlayer}`
+              : `Keine abgeschlossenen Partien für ${targetPlayer}`}
           </div>
         </div>
 
@@ -104,25 +118,36 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
           </div>
           <div style={{ fontSize: '1.8rem', fontWeight: 800, color: '#81b64c' }}>{stats.avgAccuracy}%</div>
           <div style={{ fontSize: '0.78rem', color: '#a8a6a0', marginTop: '4px' }}>
-            CAPS-Genauigkeit laut Stockfish
+            Lokale Genauigkeit aus Stockfish-Bewertungen
           </div>
         </div>
 
         {/* Blunders per game */}
         <div style={{ background: '#1c1b18', border: '1px solid #2e2b24', borderRadius: '10px', padding: '16px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', color: '#a8a6a0', fontSize: '0.82rem', marginBottom: '6px' }}>
-            <span>Patzer pro Partie</span>
+            <span>Fehler + Patzer pro Partie</span>
             <AlertTriangle size={16} color="#ca3431" />
           </div>
           <div style={{ fontSize: '1.8rem', fontWeight: 800, color: '#ff7b78' }}>{blundersPerGame}</div>
           <div style={{ fontSize: '0.78rem', color: '#a8a6a0', marginTop: '4px' }}>
-            Schwere Fehler / Blunder
+            Beide Schweregrade gemeinsam
           </div>
         </div>
       </div>
 
       {/* Color and opening pressure points */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '16px' }}>
+      <details className="diag-accordion">
+        <summary className="diag-accordion-summary">
+          <span className="diag-accordion-title">
+            <LineChart size={17} color="#81b64c" />
+            <span>Farb-Bilanz, Genauigkeits-Verlauf &amp; Eröffnungsfokus</span>
+          </span>
+          <span className="diag-accordion-meta">
+            ♔ {stats.colorPerformance.white.avgAccuracy}% · ♚ {stats.colorPerformance.black.avgAccuracy}%
+          </span>
+        </summary>
+        <div className="diag-accordion-body">
+      <div className="analytics-three-grid">
         {(['white', 'black'] as const).map((color) => {
           const performance = stats.colorPerformance[color];
           const label = color === 'white' ? 'Als Weiß' : 'Als Schwarz';
@@ -144,15 +169,15 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
           );
         })}
         <div style={{ background: '#28231d', border: '1px solid #5b4932', borderRadius: '10px', padding: '16px' }}>
-          <div style={{ color: '#d5a450', fontSize: '0.82rem', marginBottom: '8px' }}>Größter langfristiger Hebel</div>
+          <div style={{ color: '#d5a450', fontSize: '0.82rem', marginBottom: '8px' }}>Niedrigste Eröffnungsgenauigkeit · Züge 1–{stats.openingWindowMoves || 12}</div>
           {weakestOpening ? (
             <>
               <strong style={{ color: '#ffffff', fontSize: '1rem' }}>{weakestOpening.name}</strong>
               <div style={{ color: '#e69d00', fontSize: '0.86rem', fontWeight: 700, marginTop: '6px' }}>{weakestOpening.avgAccuracy}% Genauigkeit</div>
-              <div style={{ color: '#a8a6a0', fontSize: '0.75rem', marginTop: '3px' }}>Basis: {weakestOpening.games} Partien</div>
+              <div style={{ color: '#a8a6a0', fontSize: '0.75rem', marginTop: '3px' }}>Mit {weakestOpening.color === 'w' ? 'Weiß' : 'Schwarz'} · Basis: {weakestOpening.games} Partien</div>
             </>
           ) : (
-            <div style={{ color: '#a8a6a0', fontSize: '0.8rem', lineHeight: '1.4' }}>Weitere Partien derselben Eröffnung sammeln, bevor du sie bewertest.</div>
+            <div style={{ color: '#a8a6a0', fontSize: '0.8rem', lineHeight: '1.4' }}>Mindestens fünf eigene Partien desselben Aufbaus mit derselben Farbe sammeln, bevor eine Schwachstelle hervorgehoben wird.</div>
           )}
         </div>
       </div>
@@ -160,7 +185,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
       {/* Fortschritts-Verlauf */}
       {history.length >= 2 && (
         <div style={{ background: '#1c1b18', border: '1px solid #2e2b24', borderRadius: '12px', padding: '20px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '14px' }}>
             <h3 style={{ fontSize: '1rem', fontWeight: 700, color: '#ffffff', display: 'flex', alignItems: 'center', gap: '8px', margin: 0 }}>
               <LineChart size={18} color="#81b64c" />
               <span>Entwicklung der Genauigkeit ({history.length} Partien)</span>
@@ -189,7 +214,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
               />
             ))}
           </svg>
-          <div style={{ display: 'flex', gap: '16px', marginTop: '8px', fontSize: '0.75rem', color: '#7d7b74' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px', marginTop: '8px', fontSize: '0.75rem', color: '#7d7b74' }}>
             <span><span style={{ color: '#81b64c' }}>●</span> Sieg</span>
             <span><span style={{ color: '#d5a450' }}>●</span> Remis</span>
             <span><span style={{ color: '#ca3431' }}>●</span> Niederlage</span>
@@ -197,15 +222,36 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
           </div>
         </div>
       )}
+        </div>
+      </details>
 
-      {/* Fehlerschwere & Zeitkontrollen */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
+      {stats.deepDiagnostics && (
+        <DeepDiagnosticsPanel
+          diagnostics={stats.deepDiagnostics}
+          onOpenGameAt={onOpenGameAt}
+          onTrainMotif={onTrainMotif}
+        />
+      )}
+
+      {/* Error severity & coaching */}
+      <details className="diag-accordion">
+        <summary className="diag-accordion-summary">
+          <span className="diag-accordion-title">
+            <Gauge size={17} color="#81b64c" />
+            <span>Fehlerschwere &amp; Coaching-Hinweise</span>
+          </span>
+          <span className="diag-accordion-meta">
+            Ø {stats.avgErrorSeverity.toFixed(1)}% Verlust · {stats.coachingInsights.length} Hinweise
+          </span>
+        </summary>
+        <div className="diag-accordion-body">
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '20px' }}>
         <div style={{ background: '#1c1b18', border: '1px solid #2e2b24', borderRadius: '12px', padding: '20px' }}>
           <h3 style={{ fontSize: '1rem', fontWeight: 700, marginBottom: '16px', color: '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
             <Gauge size={18} color="#81b64c" />
             <span>Fehlerschwere (mistake + blunder)</span>
           </h3>
-          <div style={{ display: 'flex', gap: '24px', marginBottom: '16px' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '24px', marginBottom: '16px' }}>
             <div>
               <div style={{ fontSize: '1.6rem', fontWeight: 800, color: '#ffffff' }}>{stats.avgErrorSeverity.toFixed(1)}</div>
               <div style={{ fontSize: '0.78rem', color: '#a8a6a0' }}>Ø %-Punkte Gewinnchance pro Fehler</div>
@@ -234,42 +280,11 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
           </div>
         </div>
 
-        <div style={{ background: '#1c1b18', border: '1px solid #2e2b24', borderRadius: '12px', padding: '20px' }}>
-          <h3 style={{ fontSize: '1rem', fontWeight: 700, marginBottom: '16px', color: '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Timer size={18} color="#81b64c" />
-            <span>Leistung nach Zeitkontrolle</span>
-          </h3>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
-            <thead>
-              <tr style={{ borderBottom: '1px solid #2b2922', color: '#a8a6a0', fontSize: '0.76rem', textTransform: 'uppercase' }}>
-                <th style={{ padding: '6px 8px', textAlign: 'left' }}>Modus</th>
-                <th style={{ padding: '6px 8px', textAlign: 'left' }}>Partien</th>
-                <th style={{ padding: '6px 8px', textAlign: 'left' }}>Siegrate</th>
-                <th style={{ padding: '6px 8px', textAlign: 'left' }}>Genauigkeit</th>
-              </tr>
-            </thead>
-            <tbody>
-              {stats.timeControlStats.map((tc) => (
-                <tr key={tc.label} style={{ borderBottom: '1px solid #24231e' }}>
-                  <td style={{ padding: '8px', fontWeight: 600, color: '#ffffff' }}>{tc.label}</td>
-                  <td style={{ padding: '8px', color: '#cbc9c4' }}>{tc.games}</td>
-                  <td style={{ padding: '8px', color: '#cbc9c4' }}>{tc.winRate}%</td>
-                  <td style={{ padding: '8px', fontWeight: 700, color: '#81b64c' }}>{tc.avgAccuracy}%</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
       </div>
 
       {/* AI Coaching & Weakness Diagnosis */}
       <div style={{ background: 'linear-gradient(135deg, #24221d 0%, #1c1b18 100%)', border: '1px solid #3a372f', borderRadius: '12px', padding: '20px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '14px' }}>
-          <Sparkles size={20} color="#81b64c" />
-          <h3 style={{ fontSize: '1.1rem', fontWeight: 700, color: '#ffffff' }}>
-            Diagnose & Trainings-Empfehlungen ("Woran soll ich arbeiten?")
-          </h3>
-        </div>
+        <AnalysisList title={<><Sparkles size={20} color="#81b64c" /><span>Diagnose & Trainings-Empfehlungen ("Woran soll ich arbeiten?")</span></>} count={stats.coachingInsights.length} noun="Hinweise">
         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
           {stats.coachingInsights.map((insight, idx) => (
             <div
@@ -290,10 +305,24 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
             </div>
           ))}
         </div>
+        </AnalysisList>
       </div>
+        </div>
+      </details>
 
       {/* Phase Clustering & Piece Vulnerability Grids */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
+      <details className="diag-accordion">
+        <summary className="diag-accordion-summary">
+          <span className="diag-accordion-title">
+            <Brain size={17} color="#81b64c" />
+            <span>Fehler nach Partiephasen &amp; verlorene Figuren</span>
+          </span>
+          <span className="diag-accordion-meta">
+            Erö {openingPct}% · Mit {midPct}% · End {endPct}%
+          </span>
+        </summary>
+        <div className="diag-accordion-body">
+      <div className="analytics-two-grid">
         {/* Phase Breakdown */}
         <div style={{ background: '#1c1b18', border: '1px solid #2e2b24', borderRadius: '12px', padding: '20px' }}>
           <h3 style={{ fontSize: '1rem', fontWeight: 700, marginBottom: '16px', color: '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -305,7 +334,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
             {/* Opening */}
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.84rem', marginBottom: '4px' }}>
-                <span style={{ color: '#cbc9c4' }}>Eröffnung (erste 10 Züge)</span>
+                <span style={{ color: '#cbc9c4' }}>Eröffnungsphase (Züge 1–{stats.openingWindowMoves || 12})</span>
                 <span style={{ fontWeight: 700, color: '#ffffff' }}>
                   {stats.phaseDistribution.openingBlunders} ({openingPct}%)
                 </span>
@@ -350,7 +379,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
             <span>Belegbar verlorene/eingestellte Figuren</span>
           </h3>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: '10px' }}>
+          <div className="analytics-pieces-grid">
             {(['q', 'r', 'b', 'n', 'p', 'k'] as const).map((p) => {
               const count = stats.blunderedPieces[p] || 0;
               return (
@@ -375,9 +404,22 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
           </div>
         </div>
       </div>
+        </div>
+      </details>
 
       {/* Übersehene Züge & Mattmuster */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
+      <details className="diag-accordion">
+        <summary className="diag-accordion-summary">
+          <span className="diag-accordion-title">
+            <Eye size={17} color="#81b64c" />
+            <span>Übersehene Motive &amp; Mattmuster</span>
+          </span>
+          <span className="diag-accordion-meta">
+            {stats.overlookedIdeas.total} Motive · {stats.matePatterns.total} Matts
+          </span>
+        </summary>
+        <div className="diag-accordion-body">
+      <div className="analytics-two-grid">
         <div style={{ background: '#1c1b18', border: '1px solid #2e2b24', borderRadius: '12px', padding: '20px' }}>
           <h3 style={{ fontSize: '1rem', fontWeight: 700, marginBottom: '4px', color: '#ffffff', display: 'flex', alignItems: 'center', gap: '8px' }}>
             <Eye size={18} color="#81b64c" />
@@ -428,6 +470,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
                   </button>
                 ) : null;
               })()}
+              <AnalysisList title="Konkrete Beispielzüge" count={stats.overlookedIdeas.examples.length} noun="Beispiele">
               {stats.overlookedIdeas.examples.map((ex, idx) => (
                 <div
                   key={idx}
@@ -465,6 +508,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
                   </span>
                 </div>
               ))}
+              </AnalysisList>
             </>
           )}
         </div>
@@ -511,12 +555,25 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
           )}
         </div>
       </div>
+        </div>
+      </details>
 
-      {/* Opening Performance */}
+      <OpeningPhasePanel rows={stats.openingPhaseStats || []} windowMoves={stats.openingWindowMoves || 12}
+        onWindowChange={onOpeningWindowChange} onErrors={onOpeningErrors} onResponses={onOpeningResponses} onOpenGameAt={onOpenGameAt} />
+
+      {/* Full-game results remain separate from opening decisions. */}
+      <details className="diag-accordion">
+        <summary className="diag-accordion-summary">
+          <span className="diag-accordion-title">
+            <BookOpen size={17} color="#81b64c" />
+            <span>Alle Eröffnungen · Gesamte Partie</span>
+          </span>
+          <span className="diag-accordion-meta">{stats.openingsStats.length} Eröffnungen</span>
+        </summary>
+        <div className="diag-accordion-body">
       <div style={{ background: '#1c1b18', border: '1px solid #2e2b24', borderRadius: '12px', padding: '20px' }}>
-        <h3 style={{ fontSize: '1rem', fontWeight: 700, marginBottom: '14px', color: '#ffffff' }}>
-          Eröffnungs-Repertoire Performance
-        </h3>
+        <AnalysisList title="Partieergebnisse nach Eröffnung · gesamte Partie" count={stats.openingsStats.length} noun="Eröffnungen">
+        <div className="opening-phase-table-wrap">
         <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
           <thead>
             <tr style={{ borderBottom: '1px solid #2b2922', color: '#a8a6a0', fontSize: '0.76rem', textTransform: 'uppercase' }}>
@@ -527,7 +584,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
               <th style={{ padding: '8px 12px' }}>Weiß</th>
               <th style={{ padding: '8px 12px' }}>Schwarz</th>
               <th style={{ padding: '8px 12px' }}>Genauigkeit</th>
-              <th style={{ padding: '8px 12px' }}>Patzer</th>
+              <th style={{ padding: '8px 12px' }}>Fehler + Patzer</th>
             </tr>
           </thead>
           <tbody>
@@ -553,51 +610,12 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ stats, t
             ))}
           </tbody>
         </table>
-      </div>
-
-      {/* Schwierigste Varianten */}
-      {stats.variationStats.length > 0 && (
-        <div style={{ background: '#1c1b18', border: '1px solid #2e2b24', borderRadius: '12px', padding: '20px' }}>
-          <h3 style={{ fontSize: '1rem', fontWeight: 700, marginBottom: '4px', color: '#ffffff' }}>
-            Schwierigste Varianten
-          </h3>
-          <div style={{ fontSize: '0.78rem', color: '#7d7b74', marginBottom: '14px' }}>
-            Relativ sortiert: Fehler pro Partie — viel gespielte Varianten werden nicht künstlich hochgewichtet
-          </div>
-          <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
-            <thead>
-              <tr style={{ borderBottom: '1px solid #2b2922', color: '#a8a6a0', fontSize: '0.76rem', textTransform: 'uppercase' }}>
-                <th style={{ padding: '8px 12px' }}>Variante</th>
-                <th style={{ padding: '8px 12px' }}>Partien</th>
-                <th style={{ padding: '8px 12px' }}>Fehler</th>
-                <th style={{ padding: '8px 12px' }}>Fehler/Partie</th>
-                <th style={{ padding: '8px 12px' }}>davon Eröffnung</th>
-                <th style={{ padding: '8px 12px' }}>Genauigkeit</th>
-              </tr>
-            </thead>
-            <tbody>
-              {stats.variationStats.map((v, idx) => (
-                <tr key={idx} style={{ borderBottom: '1px solid #24231e' }}>
-                  <td
-                    style={{ padding: '10px 12px', fontWeight: 600, color: '#ffffff', cursor: 'pointer' }}
-                    onClick={() => onTrainOpening(v.variation)}
-                    title="Diese Variante üben — gefiltertes Training"
-                  >
-                    {v.variation}
-                  </td>
-                  <td style={{ padding: '10px 12px', color: '#cbc9c4' }}>{v.games}</td>
-                  <td style={{ padding: '10px 12px', color: '#ff7b78', fontWeight: 700 }}>{v.blunders}</td>
-                  <td style={{ padding: '10px 12px', color: '#ff7b78', fontWeight: 700 }}>{v.blundersPerGame.toFixed(2)}</td>
-                  <td style={{ padding: '10px 12px', color: v.openingPhaseBlunders > 0 ? '#d5a450' : '#7d7b74' }}>{v.openingPhaseBlunders}</td>
-                  <td style={{ padding: '10px 12px', fontWeight: 700, color: v.avgAccuracy >= 75 ? '#81b64c' : v.avgAccuracy >= 60 ? '#d5a450' : '#ff7b78' }}>
-                    {v.avgAccuracy}%
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
         </div>
-      )}
+        </AnalysisList>
+      </div>
+        </div>
+      </details>
+
     </div>
   );
 };

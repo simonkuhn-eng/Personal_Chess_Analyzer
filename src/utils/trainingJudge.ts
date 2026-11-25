@@ -23,6 +23,7 @@
  * Partieanalyse, über die IPC-Queue serialisiert).
  */
 import { Chess, Square } from 'chess.js';
+import { isReliableEvaluation } from './evaluationReliability';
 import { EngineEvalResult } from '../types/chess';
 import { formatEval, getPlayerWinChance, MATED_SCORE_CP } from './analysis';
 
@@ -31,6 +32,8 @@ export type TrainingVerdict =
   | { kind: 'best' }
   /** Gleichwertige Alternative — als Erfolg werten. */
   | { kind: 'accepted'; reason: string }
+  /** Solider, aber nicht optimaler Zug (5–7% Gewinnchancenverlust) — straffreier Neuversuch. */
+  | { kind: 'solid'; reason: string }
   /** Echter schachlicher Fehler. */
   | { kind: 'wrong'; reason: string }
   /** R03: Technikproblem (unbelastbare Bewertung) — weder Erfolg noch Fehler;
@@ -45,10 +48,18 @@ export interface TrainingJudgement {
   fenAfter: string | null;
   /** true, wenn der Versuch die Partie sofort beendet (Matt/Patt/Remis). */
   isTerminal: boolean;
+  /** Bewertete Folgestellung (falls über die Engine bestimmt). */
+  evalAfter?: EngineEvalResult | null;
+  /** Legale Hauptvariante des Gegners auf den Versuch (UCI ab fenAfter). */
+  refutationPv?: string[];
+  /** Erster starker Antwortzug des Gegners auf den Versuch (SAN). */
+  refutationSan?: string;
   verdict: TrainingVerdict;
 }
 
 export interface JudgeDeps {
+  /** Beim Training konkreter Materialchancen keine Sättigung der Gewinnchance nutzen. */
+  preserveMaterialOpportunity?: boolean;
   /**
    * Bewertung der Stellung nach dem Versuch (z. B. IPC `evaluateFen`).
    * Liefert null / fehlt → kein Fehlerurteil möglich (Toleranz-Akzeptanz).
@@ -56,14 +67,54 @@ export interface JudgeDeps {
   evaluateAfter?: (fen: string) => Promise<EngineEvalResult | null>;
   /** Suchtiefe für evaluateAfter (default 12, wie die Erklärungsanalyse). */
   depth?: number;
+  /** Explizite Mindesttiefe für belastbare Antwortbewertungen (z. B. 12 auf Mobile WASM). */
+  minReliableDepth?: number;
 }
 
 /** Gewinnchancen-Toleranz in Prozentpunkten (dokumentiert, siehe Header). */
 export const WIN_CHANCE_TOLERANCE_PCT = 5;
+/** Obergrenze für noch solide, straffrei wiederholbare Züge (Option A). */
+export const SOLID_WIN_CHANCE_MAX_PCT = 7.0;
 /** cp-Toleranz aus Nutzersicht (dokumentiert, siehe Header). */
 export const CP_TOLERANCE = 50;
+/** Großzügigere cp-Toleranz für klar gewonnene Stellungen bei Materialchancen. */
+export const MATERIAL_CP_TOLERANCE = 85;
 /** Ab dieser Gewinnchance gilt eine Patt-/Remissetzung als verspielter Gewinn. */
 export const CLEARLY_WINNING_PCT = 90;
+/** Maximale Prüftiefe für Trainingszüge, damit tiefe PC-Partien auch mobil zügig prüfbar bleiben. */
+export const MAX_TRAINING_JUDGE_DEPTH = 14;
+
+export function judgeTargetDepth(evalBefore: EngineEvalResult): number {
+  return Math.min(MAX_TRAINING_JUDGE_DEPTH, Math.max(12, evalBefore.actualDepth ?? evalBefore.depth ?? 12));
+}
+
+function extractLegalPv(fen: string, pv: readonly string[] | undefined, maxPlies = 6): { uci: string[]; firstSan?: string } {
+  if (!pv?.length) return { uci: [] };
+  const uciList: string[] = [];
+  let firstSan: string | undefined;
+  try {
+    const board = new Chess(fen);
+    for (const raw of pv.slice(0, maxPlies)) {
+      const uci = normalizeUci(raw);
+      if (!/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(uci)) break;
+      try {
+        const played = board.move({
+          from: uci.slice(0, 2) as Square,
+          to: uci.slice(2, 4) as Square,
+          promotion: (uci[4] || undefined) as never,
+        });
+        if (!played) break;
+        uciList.push(uci);
+        if (!firstSan) firstSan = played.san;
+      } catch {
+        break;
+      }
+    }
+  } catch {
+    return { uci: [] };
+  }
+  return { uci: uciList, firstSan };
+}
 
 function mateIsForPlayer(mate: number | undefined, color: 'w' | 'b'): boolean {
   if (mate === undefined || mate === 0) return false;
@@ -92,6 +143,12 @@ export async function judgeTrainingAttempt(
 ): Promise<TrainingJudgement> {
   const playedUci = normalizeUci(playedUciRaw);
   const bestUci = normalizeUci(bestUciRaw);
+  const baselineDepth = judgeTargetDepth(evalBefore);
+  const requiredDepth =
+    deps.minReliableDepth !== undefined
+      ? Math.max(12, deps.minReliableDepth)
+      : Math.max(12, deps.depth ?? baselineDepth, baselineDepth);
+  const comparisonDeps = { ...deps, depth: requiredDepth };
   const userColor: 'w' | 'b' = new Chess(fenBefore).turn();
 
   const illegal: TrainingJudgement = {
@@ -119,43 +176,14 @@ export async function judgeTrainingAttempt(
     return illegal;
   }
 
-  if (playedUci === bestUci) {
-    return { legal: true, playedSan, fenAfter, isTerminal: false, verdict: { kind: 'best' } };
-  }
-
-  // R03: Ohne belastbare Ausgangsbewertung kein Urteil — unavailable oder
-  // Platzhalter (scoreCp wäre 0) erzeugen sonst falsche Lapse-Verdikte im
-  // cp-Vergleich (Probe: "45% Verlust" ohne echte Daten).
-  if (!isUsableEval(evalBefore)) {
-    return {
-      legal: true,
-      playedSan,
-      fenAfter,
-      isTerminal: false,
-      verdict: {
-        kind: 'uncertain',
-        reason: 'Ausgangsbewertung nicht belastbar — der Versuch wird weder als Erfolg noch als Fehler gewertet.',
-      },
-    };
-  }
-
-  // 2) Terminales Ergebnis zuerst — chess.js beweist Matt/Patt ohne Engine.
   const post = new Chess(fenAfter);
+  // Legal checkmate is proven even when the engine is unavailable.
+  if (post.isCheckmate()) return { legal: true, playedSan, fenAfter, isTerminal: true,
+    verdict: { kind: 'accepted', reason: 'Dein Zug setzt sofort Matt.' } };
+  if (!isUsableEval(evalBefore)) return tolerateWithoutEngine(playedSan, fenAfter);
+  if (playedUci === bestUci) return { legal: true, playedSan, fenAfter, isTerminal: post.isGameOver(), verdict: { kind: 'best' } };
   const beforeWinChance = getPlayerWinChance(evalBefore, userColor);
-  const clearlyWinning =
-    mateIsForPlayer(evalBefore.mate, userColor) || beforeWinChance >= CLEARLY_WINNING_PCT;
-
-  if (post.isCheckmate()) {
-    // Alle sofortigen Gewinnzüge akzeptieren — auch wenn die Engine einen
-    // schnelleren Mattweg kennt. Der Versuch gewinnt die Partie.
-    return {
-      legal: true,
-      playedSan,
-      fenAfter,
-      isTerminal: true,
-      verdict: { kind: 'accepted', reason: 'Dein Zug setzt sofort Matt.' },
-    };
-  }
+  const clearlyWinning = mateIsForPlayer(evalBefore.mate, userColor) || beforeWinChance >= CLEARLY_WINNING_PCT;
 
   if (post.isStalemate() || post.isInsufficientMaterial() || post.isDraw()) {
     // R03: Remis relativ zum belegten Besten — wenn der belegte Bestzug
@@ -204,7 +232,7 @@ export async function judgeTrainingAttempt(
 
   // 3) Erzwungenes Matt halten (strenge Prüfung in Mattstellungen).
   if (mateIsForPlayer(evalBefore.mate, userColor)) {
-    const evalAfter = await evaluate(deps, fenAfter);
+    const evalAfter = await evaluate(comparisonDeps, fenAfter);
     if (!evalAfter) return tolerateWithoutEngine(playedSan, fenAfter);
     if (mateIsForPlayer(evalAfter.mate, userColor)) {
       return {
@@ -218,25 +246,32 @@ export async function judgeTrainingAttempt(
         },
       };
     }
+    const refutation = extractLegalPv(fenAfter, evalAfter.pv);
+    const replyHint = refutation.firstSan ? ` (Gegner antwortet mit ${refutation.firstSan})` : '';
     return {
       legal: true,
       playedSan,
       fenAfter,
       isTerminal: false,
+      evalAfter,
+      refutationPv: refutation.uci,
+      refutationSan: refutation.firstSan,
       verdict: {
         kind: 'wrong',
-        reason: `Der Bestzug ${bestUciToSanHint(fenBefore, bestUci)} erzwang Matt, dein Zug verliert das Matt (jetzt ${formatEval(evalAfter.scoreCp, evalAfter.mate)}).`,
+        reason: `Der Bestzug ${bestUciToSanHint(fenBefore, bestUci)} erzwang Matt, dein Zug verliert das Matt (jetzt ${formatEval(evalAfter.scoreCp, evalAfter.mate)})${replyHint}.`,
       },
     };
   }
 
   // 4) Kein Terminalergebnis: Engine relativ zum Bestzug bewerten.
-  const evalAfter = await evaluate(deps, fenAfter);
+  const evalAfter = await evaluate(comparisonDeps, fenAfter);
   if (!evalAfter) return tolerateWithoutEngine(playedSan, fenAfter);
 
   // Matt gegen den Spieler erlaubt? Immer falsch — außer man war selbst schon
   // verloren (dann gilt die "verschärft nicht"-Toleranz unten).
   if (mateIsAgainstPlayer(evalAfter.mate, userColor)) {
+    const refutation = extractLegalPv(fenAfter, evalAfter.pv);
+    const replyHint = refutation.firstSan ? ` (Gegner startet mit ${refutation.firstSan})` : '';
     if (mateIsAgainstPlayer(evalBefore.mate, userColor)) {
       const beforeDist = Math.abs(evalBefore.mate!);
       const afterDist = Math.abs(evalAfter.mate!);
@@ -246,6 +281,7 @@ export async function judgeTrainingAttempt(
           playedSan,
           fenAfter,
           isTerminal: false,
+          evalAfter,
           verdict: {
             kind: 'accepted',
             reason: `Die Stellung war bereits verloren; dein Zug kauft Zeit (Matt in ${afterDist} statt ${beforeDist}) — kein Fehler.`,
@@ -258,6 +294,7 @@ export async function judgeTrainingAttempt(
           playedSan,
           fenAfter,
           isTerminal: false,
+          evalAfter,
           verdict: {
             kind: 'accepted',
             reason: `Die Stellung war bereits verloren (Matt in ${afterDist}); dein Zug verschärft die Lage nicht.`,
@@ -269,9 +306,12 @@ export async function judgeTrainingAttempt(
         playedSan,
         fenAfter,
         isTerminal: false,
+        evalAfter,
+        refutationPv: refutation.uci,
+        refutationSan: refutation.firstSan,
         verdict: {
           kind: 'wrong',
-          reason: `Dein Zug erlaubt Matt in ${afterDist} — schneller als nötig (Matt in ${beforeDist} war haltbar).`,
+          reason: `Dein Zug erlaubt Matt in ${afterDist} — schneller als nötig (Matt in ${beforeDist} war haltbar)${replyHint}.`,
         },
       };
     }
@@ -280,9 +320,12 @@ export async function judgeTrainingAttempt(
       playedSan,
       fenAfter,
       isTerminal: false,
+      evalAfter,
+      refutationPv: refutation.uci,
+      refutationSan: refutation.firstSan,
       verdict: {
         kind: 'wrong',
-        reason: `Dein Zug erlaubt Matt in ${Math.abs(evalAfter.mate!)} (${formatEval(evalBefore.scoreCp, evalBefore.mate)} → ${formatEval(evalAfter.scoreCp, evalAfter.mate)}).`,
+        reason: `Dein Zug erlaubt Matt in ${Math.abs(evalAfter.mate!)} (${formatEval(evalBefore.scoreCp, evalBefore.mate)} → ${formatEval(evalAfter.scoreCp, evalAfter.mate)})${replyHint}.`,
       },
     };
   }
@@ -291,8 +334,9 @@ export async function judgeTrainingAttempt(
   const afterCp = userColor === 'w' ? evalAfter.scoreCp : -evalAfter.scoreCp;
   const cpLoss = beforeCp - afterCp;
   const winChanceDrop = Math.max(0, beforeWinChance - getPlayerWinChance(evalAfter, userColor));
+  const materialWithinTolerance = Boolean(deps?.preserveMaterialOpportunity) && afterCp >= 200 && cpLoss <= MATERIAL_CP_TOLERANCE;
 
-  if (winChanceDrop <= WIN_CHANCE_TOLERANCE_PCT || cpLoss <= CP_TOLERANCE) {
+  if (cpLoss <= CP_TOLERANCE || materialWithinTolerance || (!deps?.preserveMaterialOpportunity && winChanceDrop <= WIN_CHANCE_TOLERANCE_PCT)) {
     const parts: string[] = [];
     if (winChanceDrop > 0.05) parts.push(`${winChanceDrop.toFixed(1)}% Gewinnchancenverlust`);
     if (cpLoss > 5) parts.push(`Bewertung ${formatEval(evalBefore.scoreCp, evalBefore.mate)} → ${formatEval(evalAfter.scoreCp, evalAfter.mate)}`);
@@ -301,23 +345,43 @@ export async function judgeTrainingAttempt(
       playedSan,
       fenAfter,
       isTerminal: false,
+      evalAfter,
       verdict: {
         kind: 'accepted',
         reason: parts.length > 0
-          ? `Gleichwertige Alternative (Toleranz ${WIN_CHANCE_TOLERANCE_PCT}%): ${parts.join(', ')}.`
+          ? `Gleichwertige Alternative${materialWithinTolerance ? ' (klarer Gewinn bleibt erhalten)' : ` (Toleranz ${WIN_CHANCE_TOLERANCE_PCT}%)`}: ${parts.join(', ')}.`
           : 'Gleichwertige Alternative — dein Zug hält die Bewertung.',
       },
     };
   }
 
+  if (!deps?.preserveMaterialOpportunity && winChanceDrop <= SOLID_WIN_CHANCE_MAX_PCT) {
+    return {
+      legal: true,
+      playedSan,
+      fenAfter,
+      isTerminal: false,
+      evalAfter,
+      verdict: {
+        kind: 'solid',
+        reason: `${playedSan} ist ein solider Zug (${formatEval(evalBefore.scoreCp, evalBefore.mate)} → ${formatEval(evalAfter.scoreCp, evalAfter.mate)}), aber es gibt eine noch stärkere Fortsetzung. Probier es nochmal — der Versuch zählt nicht.`,
+      },
+    };
+  }
+
+  const refutation = extractLegalPv(fenAfter, evalAfter.pv);
+  const replyHint = refutation.firstSan ? ` — der Gegner antwortet stark mit ${refutation.firstSan}` : '';
   return {
     legal: true,
     playedSan,
     fenAfter,
     isTerminal: false,
+    evalAfter,
+    refutationPv: refutation.uci,
+    refutationSan: refutation.firstSan,
     verdict: {
       kind: 'wrong',
-      reason: `Dein Zug verliert ${winChanceDrop.toFixed(1)}% Gewinnchancen (${formatEval(evalBefore.scoreCp, evalBefore.mate)} → ${formatEval(evalAfter.scoreCp, evalAfter.mate)}). Es gab deutlich Besseres.`,
+      reason: `${playedSan} verliert ${winChanceDrop.toFixed(1)}% Gewinnchancen (${formatEval(evalBefore.scoreCp, evalBefore.mate)} → ${formatEval(evalAfter.scoreCp, evalAfter.mate)})${replyHint}.`,
     },
   };
 }
@@ -341,7 +405,7 @@ async function evaluate(deps: JudgeDeps, fen: string): Promise<EngineEvalResult 
     const res = await deps.evaluateAfter(fen);
     // R03: unbelastbare Ergebnisse (unavailable/Platzhalter ohne Tiefe und
     // Matt) filtern — sonst fließen 0-cp-Garbage in den cp-Vergleich.
-    if (!res || !isUsableEval(res)) return null;
+    if (!res || !isReliableEvaluation(res, Math.max(12, deps.depth ?? 12))) return null;
     return res;
   } catch {
     return null;
@@ -350,9 +414,7 @@ async function evaluate(deps: JudgeDeps, fen: string): Promise<EngineEvalResult 
 
 /** R03: Belastbare Bewertung? Unavailable oder Platzhalter (Tiefe 0, kein Matt) → nein. */
 function isUsableEval(e: EngineEvalResult): boolean {
-  if (!e || e.status === 'unavailable') return false;
-  if (e.actualDepth === 0 && e.mate === undefined) return false;
-  return true;
+  return isReliableEvaluation(e);
 }
 
 /**

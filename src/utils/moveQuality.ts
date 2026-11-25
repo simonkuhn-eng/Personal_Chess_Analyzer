@@ -1,5 +1,5 @@
 import type { MoveAnalysis, MoveQuality } from '../types/chess';
-import { reviewBadgeQuality } from './analysis';
+import { moveCategory, reviewBadgeQuality } from './analysis';
 
 export const QUALITY_ORDER: MoveQuality[] = ['brilliant', 'great', 'best', 'excellent', 'good', 'book', 'inaccuracy', 'mistake', 'miss', 'blunder'];
 const labels: Record<MoveQuality, string> = { brilliant: 'Brillant', great: 'Großartig', best: 'Bester Zug', excellent: 'Exzellent', good: 'Gut', book: 'Buch', inaccuracy: 'Ungenauigkeit', mistake: 'Fehler', miss: 'Verpasste Chance', blunder: 'Patzer' };
@@ -13,7 +13,8 @@ export function reviewQualityCounts(moves: MoveAnalysis[]) {
   const white = Object.fromEntries(QUALITY_ORDER.map(quality => [quality, 0])) as Record<MoveQuality, number>;
   const black = { ...white };
   for (const move of moves) {
-    const quality = move.missedOpportunity ? 'miss' : ['inaccuracy', 'mistake', 'miss', 'blunder'].includes(move.quality) ? move.quality : reviewBadgeQuality(move);
+    const category = moveCategory(move);
+    const quality = ['brilliant', 'inaccuracy', 'mistake', 'miss', 'blunder'].includes(category) ? category : reviewBadgeQuality(move);
     if (quality in white) (move.color === 'w' ? white : black)[quality]++;
   }
   return { white, black };

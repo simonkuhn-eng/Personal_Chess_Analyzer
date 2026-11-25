@@ -1,9 +1,11 @@
+import { profileNamespace } from './profile';
+import { readLearningItem, writeLearningItem } from './learningStorage';
 /**
  * T15: Gemeinsame, lokale Review-Persistenz für ALLE Trainingsformate
  * (Fehlerkarten-Deck, Partie-Training, Repertoire-Abweichungen).
  *
  * Deterministisches, einfaches Wiederholungsmodell:
- * - unabhängige richtige Antwort  → nächstes Intervall (1/3/7/14/30 Tage)
+ * - faellige richtige Antwort      → nächstes Intervall (1/3/7/14/30 Tage)
  * - verpasste/unterstützte Antwort (Hinweis, Lösung gezeigt) → kurze
  *   Wiederholung (10 Minuten), ohne das Intervall zu verlängern
  * - unabhängiger Fehlversuch       → zurück auf kurze Wiederholung, Lapse
@@ -33,6 +35,8 @@ export interface ReviewEntry {
   attempts: number;
   /** Unabhängige richtige Antworten. */
   correct: number;
+  /** Successful recalls when actually due, not repeated clicks in one session. */
+  spacedCorrect?: number;
   lastResult?: ReviewOutcome;
   lastReviewedAt?: number;
   lastDurationMs?: number;
@@ -97,7 +101,7 @@ export function recalculateDueAts(store: ReviewStore, schedule?: ReviewScheduleC
   for (const entry of Object.values(store.reviews)) {
     const idx = Math.max(0, Math.min(intervals.length - 1, entry.intervalIdx));
     const base = typeof entry.lastReviewedAt === 'number' ? entry.lastReviewedAt : nowMs;
-    const nextDue = base + intervals[idx];
+    const nextDue = base + (entry.lastResult === 'help' || entry.lastResult === 'wrong' ? MIN_INTERVAL_MS : intervals[idx]);
     if (entry.dueAt !== nextDue || entry.intervalIdx !== idx) {
       entry.dueAt = nextDue;
       entry.intervalIdx = idx;
@@ -108,7 +112,7 @@ export function recalculateDueAts(store: ReviewStore, schedule?: ReviewScheduleC
 }
 
 export function reviewsStorageKey(playerName: string): string {
-  return `personal-chess-analyzer-reviews-v1:${(playerName || '').trim().toLowerCase()}`;
+  return `personal-chess-analyzer-reviews-v1:${profileNamespace(playerName)}`;
 }
 
 function emptyStore(): ReviewStore {
@@ -117,7 +121,7 @@ function emptyStore(): ReviewStore {
 
 export function loadReviews(playerName: string): ReviewStore {
   try {
-    const raw = JSON.parse(localStorage.getItem(reviewsStorageKey(playerName)) || '');
+    const raw = JSON.parse(readLearningItem(reviewsStorageKey(playerName)) || '');
     if (!raw || typeof raw !== 'object' || !raw.reviews || typeof raw.reviews !== 'object') return emptyStore();
     const reviews: Record<string, ReviewEntry> = {};
     for (const [key, value] of Object.entries(raw.reviews as Record<string, unknown>)) {
@@ -131,6 +135,7 @@ export function loadReviews(playerName: string): ReviewStore {
         helps: entry.helps || 0,
         attempts: entry.attempts || 0,
         correct: entry.correct || 0,
+        spacedCorrect: entry.spacedCorrect || 0,
         lastResult: entry.lastResult,
         lastReviewedAt: entry.lastReviewedAt,
         lastDurationMs: entry.lastDurationMs,
@@ -144,15 +149,7 @@ export function loadReviews(playerName: string): ReviewStore {
 }
 
 export function saveReviews(playerName: string, store: ReviewStore): boolean {
-  try {
-    localStorage.setItem(reviewsStorageKey(playerName), JSON.stringify(store));
-    return true;
-  } catch {
-    // R08: Speicherfehler (z.B. QuotaExceededError) NICHT verschlucken —
-    // Rückgabe false, damit Aufrufer (Legacy-Migration!) keine Daten löschen,
-    // deren Migration möglicherweise fehlgeschlagen ist. In-Memory-Stand bleibt.
-    return false;
-  }
+  return writeLearningItem(reviewsStorageKey(playerName), JSON.stringify(store));
 }
 
 export function getReview(store: ReviewStore, key: string): ReviewEntry | undefined {
@@ -162,7 +159,7 @@ export function getReview(store: ReviewStore, key: string): ReviewEntry | undefi
 /**
  * Deterministisch: Review-Ergebnis anwenden und zurückgeben.
  * - correct: Intervall +1 (max. 30 Tage), attempts/correct++
- * - help:    keine Intervallverlängerung, kurze Wiederholung, helps++
+ * - help:    Beherrschung zuruecksetzen, kurze Wiederholung, helps++
  * - wrong:   zurück auf kurze Wiederholung, Lapse, attempts++
  */
 export function applyReview(
@@ -185,17 +182,22 @@ export function applyReview(
   if (outcome === 'correct') {
     entry.attempts += 1;
     entry.correct += 1;
-    entry.intervalIdx = Math.min(intervals.length - 1, entry.intervalIdx + 1);
-    entry.dueAt = nowMs + intervals[entry.intervalIdx];
+    if (!existing || existing.dueAt <= nowMs) {
+      entry.spacedCorrect = (entry.spacedCorrect || 0) + 1;
+      entry.intervalIdx = Math.min(intervals.length - 1, entry.intervalIdx + 1);
+      entry.dueAt = nowMs + intervals[entry.intervalIdx];
+    }
   } else if (outcome === 'help') {
     entry.helps += 1;
-    entry.dueAt = nowMs + intervals[0];
-    // Intervall bleibt: Reveal/Hilfe steigert Beherrschung nicht.
+    entry.spacedCorrect = 0;
+    entry.intervalIdx = 0;
+    entry.dueAt = nowMs + MIN_INTERVAL_MS;
   } else {
     entry.attempts += 1;
     entry.lapses += 1;
+    entry.spacedCorrect = 0;
     entry.intervalIdx = 0;
-    entry.dueAt = nowMs + intervals[0];
+    entry.dueAt = nowMs + MIN_INTERVAL_MS;
   }
 
   store.reviews[key] = entry;
@@ -256,9 +258,10 @@ export function isDue(entry: ReviewEntry | undefined, nowMs: number = Date.now()
   return entry.dueAt <= nowMs;
 }
 
-/** Höchstes Intervall erreicht (30 Tage) = gemeistert. */
+/** Mastery requires independent spaced recalls and the final interval. */
 export function isMastered(entry: ReviewEntry | undefined): boolean {
-  return !!entry && entry.intervalIdx >= getActiveIntervalsMs().length - 1;
+  return !!entry && entry.lastResult === 'correct' && (entry.spacedCorrect || 0) >= Math.max(3, getActiveIntervalsMs().length - 1) &&
+    entry.intervalIdx >= getActiveIntervalsMs().length - 1;
 }
 
 /** Menschenlesbare Fälligkeit ("in 3 Tagen", "heute", "überfällig"). */

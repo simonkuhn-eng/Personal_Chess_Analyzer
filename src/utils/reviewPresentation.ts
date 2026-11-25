@@ -2,11 +2,13 @@ import { Chess, type Square } from 'chess.js';
 import type { EngineEvalResult, GameAnalysis, MoveAnalysis } from '../types/chess';
 import { legalEngineArrow } from './analysis';
 import type { MultiPvResponse, TopMoveResult } from '../types/electron';
+import { isReliableEvaluation } from './evaluationReliability';
 
 export interface LiveReviewEvaluation extends MultiPvResponse {
   gameId: string;
   fen: string;
   requestedDepth: number;
+  contextKey?: string;
 }
 
 export function reviewPosition(game: GameAnalysis | null, selectedPly: number) {
@@ -20,8 +22,10 @@ export function reviewPosition(game: GameAnalysis | null, selectedPly: number) {
 /** A legal move can belong to an older position too: FEN identity is mandatory. */
 export function matchingLiveReview(
   result: LiveReviewEvaluation | null, gameId: string | undefined, fen: string, depth: number,
+  contextKey?: string,
 ): LiveReviewEvaluation | null {
-  return result && result.gameId === gameId && result.fen === fen && result.requestedDepth === depth && result.status !== 'unavailable' ? result : null;
+  return result && result.gameId === gameId && result.fen === fen && result.requestedDepth === depth &&
+    (contextKey === undefined || result.contextKey === contextKey) && result.status !== 'unavailable' ? result : null;
 }
 
 export function legalReviewTopMoves(fen: string, result: LiveReviewEvaluation | null): TopMoveResult[] {
@@ -29,12 +33,18 @@ export function legalReviewTopMoves(fen: string, result: LiveReviewEvaluation | 
 }
 
 export function reviewBestArrow(fen: string, saved: EngineEvalResult | undefined, live: LiveReviewEvaluation | null) {
-  if (live) {
+  if (live?.fen === fen) {
     const best = legalReviewTopMoves(fen, live)[0];
-    // Once live results arrive, the arrow and Top 3 must use the same first move.
+    // Use only a search for this exact position, never a newer reply position.
     return best ? legalEngineArrow(fen, best.uci) : null;
   }
   return saved?.status === 'unavailable' ? null : legalEngineArrow(fen, saved?.bestMoveUci);
+}
+
+/** Historical comparison on the board AFTER a move: validate the alternative
+ * in fenBefore. Its source square may now be empty, or its target occupied. */
+export function reviewMoveBestArrow(move: Pick<MoveAnalysis, 'fenBefore' | 'evalBefore'> | null | undefined) {
+  return move && isReliableEvaluation(move.evalBefore) ? reviewBestArrow(move.fenBefore, move.evalBefore, null) : null;
 }
 
 export function principalVariationSan(fen: string, moves: string[]): string[] {

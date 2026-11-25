@@ -1,15 +1,24 @@
+import { isReliableGame, isReliableGameMove } from '../src/utils/evaluationReliability';
+import { playedAt, migrateGameTime } from '../src/utils/gameTime';
 import { app } from 'electron';
 import path from 'path';
 import fs from 'fs';
 import { GameAnalysis, PlayerStats, ArchiveItem } from '../src/types/chess';
 import { archiveItem } from '../src/utils/archive';
 import { annotateMissedOpportunities } from '../src/utils/missedOpportunities';
+import { moveCategory } from '../src/utils/analysis';
+import { buildOpeningPhaseStats, normalizeOpeningWindow } from '../src/utils/openingPhase';
+import type { StatisticsFilter } from '../src/types/statistics';
+import { matchesStatisticsFilter, normalizeStatisticsFilter } from '../src/utils/statisticsFilter';
+import { buildPerformanceOverview, gamePhase } from '../src/utils/performanceStatistics';
+import { buildDeepDiagnostics } from '../src/utils/deepDiagnostics';
+import { classifyTimeControl } from '../src/utils/timeControl';
+export { classifyTimeControl } from '../src/utils/timeControl';
 import {
-  classifyMissedIdea,
+  moveIdea,
   classifyMatePattern,
   MISSED_IDEA_LABELS,
   resolvePlayerColor,
-  isEndgamePosition,
   findEvidencedLostPiece,
 } from '../src/utils/moveInsights';
 import { detectOpeningFromFens } from '../src/utils/openingBook';
@@ -17,52 +26,6 @@ import type { MissedIdea } from '../src/types/chess';
 import { writeJsonFileAtomic } from './jsonStore';
 import { isStableGameId, sameSourceIdentity, mergePreviousIds } from '../src/utils/pgn';
 import { repairAlternatingPovAnalysis } from '../src/utils/repairAlternatingPov';
-
-/**
- * T13: Zeitkontrollen einordnen — die gespeicherte API-Zeitklasse (chess.com
- * `time_class`) hat Vorrang vor der Ableitung aus dem PGN-TimeControl-Header.
- * Stufenweise Kontrollen ("N/M" = N Züge je M Sekunden, z. B. Daily
- * "1/86400" oder Lichess "1/259199") werden nicht mehr als "1 Sekunde =
- * Bullet" gelesen, sondern über die Zeit pro Zug geschätzt; Daily und
- * Unbekannt bleiben getrennt.
- */
-export function classifyTimeControl(timeControl?: string, timeClass?: string): string {
-  if (timeClass) {
-    const t = timeClass.trim().toLowerCase();
-    if (t === 'bullet') return 'Bullet';
-    if (t === 'blitz') return 'Blitz';
-    if (t === 'rapid') return 'Schnellschach';
-    if (t === 'classical') return 'Klassisch';
-    if (t === 'daily' || t === 'correspondence') return 'Daily';
-    // unbekannter timeClass-Wert → weiter mit Header-Parsing
-  }
-  if (!timeControl || timeControl === '-' || timeControl === '*') return 'Unbekannt';
-
-  // Stufenweise Kontrollen: "N/M" = N Züge je M Sekunden
-  const staged = timeControl.match(/^(\d+)\/(\d+)$/);
-  if (staged) {
-    const moves = parseInt(staged[1], 10);
-    const seconds = parseInt(staged[2], 10);
-    if (!Number.isFinite(moves) || !Number.isFinite(seconds) || moves <= 0 || seconds <= 0) return 'Unbekannt';
-    const perMove = seconds / moves;
-    if (perMove >= 43200) return 'Daily'; // ≥ 12 h pro Zug
-    const estimated = perMove * 40; // typische Partielänge als Näherung
-    if (estimated < 180) return 'Bullet';
-    if (estimated < 480) return 'Blitz';
-    if (estimated < 1500) return 'Schnellschach';
-    return 'Klassisch';
-  }
-
-  // Normalform: "Sekunden" oder "Sekunden+Inkrement"
-  const m = timeControl.match(/^(\d+)(?:\+\d+)?$/);
-  if (!m) return 'Unbekannt';
-  const base = parseInt(m[1], 10);
-  if (!Number.isFinite(base) || base <= 0) return 'Unbekannt';
-  if (base < 180) return 'Bullet';
-  if (base < 480) return 'Blitz';
-  if (base < 1500) return 'Schnellschach';
-  return 'Klassisch';
-}
 
 interface DbData {
   games: GameAnalysis[];
@@ -205,7 +168,7 @@ export class ChessDatabase {
    */
   saveGame(game: GameAnalysis): GameAnalysis {
     if (this.recoveryLock) throw new Error(this.recoveryLock);
-    game = annotateMissedOpportunities(game);
+    game = annotateMissedOpportunities(migrateGameTime(game));
     const candidateGames: GameAnalysis[] = [];
     let replacedGame: GameAnalysis | null = null;
     const existingIndex = this.data.games.findIndex((g) => g.id === game.id);
@@ -214,7 +177,7 @@ export class ChessDatabase {
       // createdAt (Importzeitpunkt) bleibt bei Reanalyse stabil; frühere IDs
       // bleiben für die Lernschlüssel-Migration zugeordnet (R07)
       const prev = this.data.games[existingIndex];
-      replacedGame = { ...game, createdAt: prev.createdAt || game.createdAt, previousIds: mergePreviousIds(prev, game) };
+      replacedGame = { ...game, createdAt: prev.createdAt || game.createdAt, playedAt: game.playedAt || prev.playedAt, previousIds: mergePreviousIds(prev, game) };
       candidateGames[existingIndex] = replacedGame;
     } else {
       const fingerprint = this.gameFingerprint(game);
@@ -231,7 +194,7 @@ export class ChessDatabase {
       if (duplicateIndex >= 0) {
         candidateGames.push(...this.data.games);
         const prev = this.data.games[duplicateIndex];
-        replacedGame = { ...game, createdAt: prev.createdAt || game.createdAt, previousIds: mergePreviousIds(prev, game) };
+        replacedGame = { ...game, createdAt: prev.createdAt || game.createdAt, playedAt: game.playedAt || prev.playedAt, previousIds: mergePreviousIds(prev, game) };
         candidateGames[duplicateIndex] = replacedGame;
       } else {
         candidateGames.push(game, ...this.data.games); // most recent first
@@ -256,13 +219,33 @@ export class ChessDatabase {
    * bleibt das alte Verhalten (beide Seiten, z. B. für neutrale Exporte).
    */
   getGames(targetPlayer?: string): ArchiveItem[] {
-    this.data.games = this.data.games.map(annotateMissedOpportunities);
+    this.data.games = this.data.games.map(game => annotateMissedOpportunities(migrateGameTime(game)));
     return this.data.games.map(game => archiveItem(game, targetPlayer));
   }
 
+  /** Keep native window events responsive while enriching a large archive. */
+  async getGamesAsync(targetPlayer?: string): Promise<ArchiveItem[]> {
+    const snapshot = this.data.games;
+    const items: ArchiveItem[] = [];
+    let sliceStart = performance.now();
+    for (let i = 0; i < snapshot.length; i++) {
+      const game = annotateMissedOpportunities(migrateGameTime(snapshot[i]));
+      if (this.data.games === snapshot) snapshot[i] = game;
+      items.push(archiveItem(game, targetPlayer));
+      if (performance.now() - sliceStart >= 8) {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        sliceStart = performance.now();
+      }
+    }
+    return items;
+  }
+
   getGame(id: string): GameAnalysis | null {
-    const game = this.data.games.find((g) => g.id === id);
-    return game ? annotateMissedOpportunities(game) : null;
+    const index = this.data.games.findIndex(g => g.id === id);
+    if (index < 0) return null;
+    const game = annotateMissedOpportunities(migrateGameTime(this.data.games[index]));
+    this.data.games[index] = game;
+    return game;
   }
 
   /** Fingerprints aller gespeicherten Partien (Dedup-Abgleich beim chess.com-Import). */
@@ -307,24 +290,30 @@ export class ChessDatabase {
     return this.data.games.length === prevLen - 1;
   }
 
-  getPlayerStats(targetPlayer: string = 'PlayerA'): PlayerStats {
+  exportGames(): GameAnalysis[] { return this.data.games; }
+
+  replaceGames(games: GameAnalysis[]): void {
+    const previous = this.data;
+    this.data = { games: games.map(game => annotateMissedOpportunities(migrateGameTime(game))) };
+    try { this.save(); } catch (error) { this.data = previous; throw error; }
+  }
+
+  getPlayerStats(targetPlayer: string = 'Mein Profil', openingWindowMoves = 12, requestedFilter?: Partial<StatisticsFilter>): PlayerStats {
+    const filter = normalizeStatisticsFilter(requestedFilter), now = Date.now();
     // T13: Genauigkeit 0 ist ein ECHTER Wert (analysierte, katastrophal
     // gespielte Partie) — unbekannt ist nur, wer nie analysiert wurde.
     // Überall derselbe Nenner: nur analysierte Partien mit gültigem Wert.
     const isValidAccuracy = (v: number | undefined): v is number =>
       typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 100;
-    const wasAnalyzed = (game: GameAnalysis): boolean =>
-      game.moves.length > 0 &&
-      game.moves.some(
-        (m) => m.evalBefore && (typeof m.evalBefore.scoreCp === 'number' || (m.evalBefore.pv?.length ?? 0) > 0)
-      );
+    const wasAnalyzed = isReliableGame;
 
     // T13: exakt normalisierter Spieler-Resolver (kein includes()) —
     // 'audit-user' matcht nicht 'audit-user-other', leerer Name matcht
     // niemanden, fremde Partien bekommen KEINE Farbannahme.
-    const playerGames = this.data.games.filter(
-      (g) => resolvePlayerColor(g.white, g.black, targetPlayer) !== null
-    );
+    const ownGames = this.data.games.filter(
+      (g) => resolvePlayerColor(g.white, g.black, targetPlayer, g.site) !== null
+    ).map(annotateMissedOpportunities);
+    const playerGames = ownGames.filter(game => matchesStatisticsFilter(game, filter, now)).filter(isReliableGame);
 
     let winCount = 0;
     let lossCount = 0;
@@ -367,7 +356,7 @@ export class ChessDatabase {
     for (const game of playerGames) {
       // T13: exakter Resolver statt Farbannahme — fremde Partien sind gar
       // nicht erst in playerGames; hier nur defensiv.
-      const userColor = resolvePlayerColor(game.white, game.black, targetPlayer);
+      const userColor = resolvePlayerColor(game.white, game.black, targetPlayer, game.site);
       if (!userColor) continue;
 
       // T12: gemeinsame Eröffnungserkennung — längste passend erreichte
@@ -485,18 +474,26 @@ export class ChessDatabase {
 
       // Moves & Blunder clustering
       for (const move of game.moves) {
-        if (move.color !== userColor) continue;
+        if (move.color !== userColor || move.isForced || !isReliableGameMove(game, move)) continue;
 
-        if (move.quality === 'blunder' || move.quality === 'mistake') {
-          // T13: Endspiel über Materialheuristik (Damen weg ODER ≤ 13 Punkte
-          // Nicht-Bauern-Material), nicht über "Züge 31+". Eröffnung nur in
-          // den ersten 10 Zügen UND nicht im Endspiel.
-          const endgame = isEndgamePosition(move.fenAfter);
-          if (endgame) {
-            endgameBlunders++;
-          } else if (move.moveNumber <= 10) {
+        const category = moveCategory(move);
+        if (!['blunder', 'mistake', 'miss'].includes(category)) continue;
+        const ideaResult = moveIdea(move);
+        if (ideaResult) {
+          ideaTotal++;
+          ideaCounts[ideaResult.idea]++;
+          ideaExamples.push({ san: move.san, bestSan: ideaResult.bestSan, moveNumber: move.moveNumber, idea: ideaResult.idea, heuristic: ideaResult.heuristic ?? false, winChanceDrop: move.winChanceDrop, date: game.date, openingName: game.openingName || game.eco, gameId: game.id, ply: move.ply });
+        }
+
+        if (category === 'blunder' || category === 'mistake') {
+          // Use the same explicit opening window as the focused diagnosis.
+          // After that, identify endgames by material rather than move number.
+          const phase = gamePhase(move, normalizeOpeningWindow(openingWindowMoves));
+          if (phase === 'opening') {
             openingBlunders++;
             variationMap[variationKey].openingPhaseBlunders++;
+          } else if (phase === 'endgame') {
+            endgameBlunders++;
           } else {
             middlegameBlunders++;
           }
@@ -506,7 +503,7 @@ export class ChessDatabase {
           // ohne belegbaren Verlust landen ehrlich unter 'k'; positionelle
           // Fehler ohne belegbaren Verlust zählen KEINE Figur.
           const lostPiece =
-            findEvidencedLostPiece(move.fenAfter, move.evalAfter?.pv, userColor) ??
+            findEvidencedLostPiece(move.fenAfter, move.evalAfter?.pv, userColor, move) ??
             (move.piece === 'k' ? 'k' : null);
           if (lostPiece && blunderedPieces[lostPiece] !== undefined) {
             blunderedPieces[lostPiece]++;
@@ -518,30 +515,6 @@ export class ChessDatabase {
           // "Was hätte der Bestzug gebracht?" - Idee klassifizieren (T14: PV
           // mitgeben → Matt in mehreren Zügen belegbar; heuristic-Flag mit-
           // speichern, wenn nur geometrische Gabel ohne Gewinnbeleg)
-          const ideaResult = classifyMissedIdea(
-            move.fenBefore,
-            move.evalBefore?.bestMoveUci || '',
-            move.captured,
-            move.evalBefore?.pv
-          );
-          if (ideaResult) {
-            ideaTotal++;
-            ideaCounts[ideaResult.idea]++;
-            ideaExamples.push({
-              san: move.san,
-              bestSan: ideaResult.bestSan,
-              moveNumber: move.moveNumber,
-              idea: ideaResult.idea,
-              heuristic: ideaResult.heuristic ?? false,
-              winChanceDrop: move.winChanceDrop,
-              date: game.date,
-              openingName: game.openingName || game.eco,
-              // T18: Beleg-Verweis — Position vor dem Fehler = ply - 1
-              gameId: game.id,
-              ply: move.ply,
-            });
-          }
-
           // Fehlerschwere: Gewinnchancen-Verlust akkumulieren + schlimmsten Fehler tracken
           errorSeveritySum += move.winChanceDrop;
           errorSeverityCount++;
@@ -585,37 +558,42 @@ export class ChessDatabase {
     // chronologisch über createdAt (UTC) mit Datum als Fallback — gleiche
     // Tage behalten deterministische Reihenfolge.
     const accuracyHistory = playerGames
+      .filter(g => !!playedAt(g))
       .filter((g) => {
-        const userColor = resolvePlayerColor(g.white, g.black, targetPlayer);
+        const userColor = resolvePlayerColor(g.white, g.black, targetPlayer, g.site);
         if (!userColor) return false;
         const acc = userColor === 'w' ? g.accuracyWhite : g.accuracyBlack;
         return wasAnalyzed(g) && isValidAccuracy(acc);
       })
       .map((g) => {
-        const userColor = resolvePlayerColor(g.white, g.black, targetPlayer) as 'w' | 'b';
+        const userColor = resolvePlayerColor(g.white, g.black, targetPlayer, g.site) as 'w' | 'b';
         const win = (userColor === 'w' && g.result === '1-0') || (userColor === 'b' && g.result === '0-1');
         const draw = g.result === '1/2-1/2';
         return {
           date: g.date,
           createdAt: g.createdAt,
+          playedAt: playedAt(g),
           accuracy: userColor === 'w' ? g.accuracyWhite : g.accuracyBlack,
           result: g.result,
           win,
           draw,
         };
       })
-      .sort((a, b) => (a.createdAt || a.date || '').localeCompare(b.createdAt || b.date || ''));
+      .sort((a, b) => (a.playedAt || '').localeCompare(b.playedAt || '') || (a.createdAt || '').localeCompare(b.createdAt || ''));
 
     const timeControlStats = Object.entries(timeControlMap)
-      .map(([label, s]) => ({
-        label,
-        games: s.games,
-        wins: s.wins,
-        losses: s.losses,
-        draws: s.draws,
-        avgAccuracy: s.accCount > 0 ? Math.round((s.accSum / s.accCount) * 10) / 10 : 0,
-        winRate: s.games > 0 ? Math.round((s.wins / s.games) * 100) : 0,
-      }))
+      .map(([label, s]) => {
+        const completed = s.wins + s.losses + s.draws;
+        return {
+          label,
+          games: s.games,
+          wins: s.wins,
+          losses: s.losses,
+          draws: s.draws,
+          avgAccuracy: s.accCount > 0 ? Math.round((s.accSum / s.accCount) * 10) / 10 : 0,
+          winRate: completed > 0 ? Math.round((s.wins / completed) * 100) : 0,
+        };
+      })
       .sort((a, b) => b.games - a.games);
 
     const avgErrorSeverity =
@@ -669,7 +647,7 @@ export class ChessDatabase {
         );
       } else if (openPct >= 35) {
         coachingInsights.push(
-          `📖 **Eröffnungs-Repertoire schärfen**: ${openPct}% deiner Fehler passieren bereits in den ersten 10 Zügen. Wiederhole deine Hauptvarianten und vermeide verfrühte Königsangriffe.`
+          `📖 **Eröffnungsphase**: ${openPct}% deiner gröberen Fehler und Patzer entstehen in den ersten ${normalizeOpeningWindow(openingWindowMoves)} Zügen. Prüfe unten die konkreten Aufbauten und deine frühen Entscheidungen.`
         );
       } else if (endPct >= 35) {
         coachingInsights.push(
@@ -723,13 +701,20 @@ export class ChessDatabase {
       );
     }
 
+    const whiteCompleted = colorStats.white.wins + colorStats.white.losses + colorStats.white.draws;
+    const blackCompleted = colorStats.black.wins + colorStats.black.losses + colorStats.black.draws;
+
     return {
       playerName: targetPlayer,
+      performance: buildPerformanceOverview(ownGames, targetPlayer, filter, normalizeOpeningWindow(openingWindowMoves), now),
+      deepDiagnostics: buildDeepDiagnostics(playerGames, targetPlayer),
       totalGames: playerGames.length,
       winCount,
       lossCount,
       drawCount,
       avgAccuracy,
+      openingWindowMoves: normalizeOpeningWindow(openingWindowMoves),
+      openingPhaseStats: buildOpeningPhaseStats(playerGames, targetPlayer, openingWindowMoves),
       colorPerformance: {
         white: {
           games: colorStats.white.games,
@@ -737,7 +722,7 @@ export class ChessDatabase {
           losses: colorStats.white.losses,
           draws: colorStats.white.draws,
           avgAccuracy: colorStats.white.accCount > 0 ? Math.round((colorStats.white.accSum / colorStats.white.accCount) * 10) / 10 : 0,
-          winRate: colorStats.white.games > 0 ? Math.round((colorStats.white.wins / colorStats.white.games) * 100) : 0,
+          winRate: whiteCompleted > 0 ? Math.round((colorStats.white.wins / whiteCompleted) * 100) : 0,
         },
         black: {
           games: colorStats.black.games,
@@ -745,7 +730,7 @@ export class ChessDatabase {
           losses: colorStats.black.losses,
           draws: colorStats.black.draws,
           avgAccuracy: colorStats.black.accCount > 0 ? Math.round((colorStats.black.accSum / colorStats.black.accCount) * 10) / 10 : 0,
-          winRate: colorStats.black.games > 0 ? Math.round((colorStats.black.wins / colorStats.black.games) * 100) : 0,
+          winRate: blackCompleted > 0 ? Math.round((colorStats.black.wins / blackCompleted) * 100) : 0,
         },
       },
       phaseDistribution: {
