@@ -4,6 +4,7 @@ import { GameAnalysis } from '../types/chess';
 import { extractMovesFromPgn, gameFingerprint, parsePgnMetadata } from '../utils/pgn';
 import { analyzePgnGame, AnalysisCancelledError } from '../utils/analyzeGame';
 import { CloudDownload, Loader2, RefreshCcw, X, CheckCircle2, XCircle, ChevronLeft, ChevronRight, Ban } from 'lucide-react';
+import { useI18n } from '../utils/i18n';
 
 interface ChessComImportModalProps {
   playerName: string;
@@ -23,6 +24,7 @@ interface MonthEntry extends ChessComGameSummary {
 }
 
 const MONTH_NAMES = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+const MONTH_NAMES_EN = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
 // Fingerprint-Logik lebt jetzt in utils/pgn.ts (gameFingerprint) —
 // identische Formel wie electron/db.ts.
@@ -33,6 +35,8 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
   onClose,
   onGamesSaved,
 }) => {
+  const { isEn, tr } = useI18n();
+  const monthNames = isEn ? MONTH_NAMES_EN : MONTH_NAMES;
   const now = new Date();
   const [username, setUsername] = useState(playerName);
   const [year, setYear] = useState(now.getFullYear());
@@ -74,12 +78,15 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
       const { job, created } = await api.chesscom.createJob(username.trim(), 30);
       setPipelineMsg(
         created
-          ? `Hintergrund-Job erstellt: ${job.games.length} neue Partie(n) werden im Hintergrund analysiert (setzt bei App-Neustart fort).`
-          : 'Ein Hintergrund-Job für diesen Spieler läuft bereits.',
+          ? tr(
+              `Hintergrund-Job erstellt: ${job.games.length} neue Partie(n) werden im Hintergrund analysiert (setzt bei App-Neustart fort).`,
+              `Background job created: ${job.games.length} new game(s) will be analyzed in the background (resumes across restarts).`,
+            )
+          : tr('Ein Hintergrund-Job für diesen Spieler läuft bereits.', 'A background job is already running for this player.'),
       );
       window.dispatchEvent(new Event('pca-pipeline-kick'));
     } catch (err) {
-      setPipelineMsg(`Fehler: ${err instanceof Error ? err.message : String(err)}`);
+      setPipelineMsg(`${tr('Fehler:', 'Error:')} ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setPipelineBusy(false);
     }
@@ -92,7 +99,7 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
   const loadMonth = useCallback(async (name: string, y: number, m: number) => {
     const api = window.electronAPI;
     if (!api) {
-      setErrorMsg('Chess.com-Import ist nur in der Desktop-App verfügbar.');
+      setErrorMsg(tr('Chess.com-Import ist nur in der Desktop-App verfügbar.', 'Chess.com import is only available in the desktop app.'));
       return;
     }
     const seq = ++loadSeqRef.current;
@@ -138,13 +145,13 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
         if (seq !== loadSeqRef.current) return;
         setErrorMsg(
           profile.exists
-            ? `Keine Partien von "${name}" im ${MONTH_NAMES[m - 1]} ${y} gefunden.`
-            : `Chess.com-Benutzer "${name}" wurde nicht gefunden.`
+            ? tr(`Keine Partien von "${name}" im ${monthNames[m - 1]} ${y} gefunden.`, `No games for "${name}" found in ${monthNames[m - 1]} ${y}.`)
+            : tr(`Chess.com-Benutzer "${name}" wurde nicht gefunden.`, `Chess.com user "${name}" was not found.`)
         );
       }
     } catch (err: unknown) {
       if (seq === loadSeqRef.current) {
-        setErrorMsg((err as Error).message || 'Chess.com-Partien konnten nicht geladen werden.');
+        setErrorMsg((err as Error).message || tr('Chess.com-Partien konnten nicht geladen werden.', 'Could not fetch Chess.com games.'));
       }
     } finally {
       if (seq === loadSeqRef.current) {
@@ -259,12 +266,12 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
 
   return (
     <div className="modal-backdrop">
-      <div role="dialog" aria-modal="true" aria-label="chess.com Partien importieren" className="modal-content" style={{ maxWidth: '640px' }}>
+      <div role="dialog" aria-modal="true" aria-label={tr('chess.com Partien importieren', 'Import Chess.com games')} className="modal-content" style={{ maxWidth: '640px' }}>
         {/* Header */}
         <div className="modal-header">
           <h2 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <CloudDownload size={20} color="#81b64c" />
-            <span>Neue chess.com-Partien laden</span>
+            <span>{tr('Neue chess.com-Partien laden', 'Fetch Chess.com Games')}</span>
           </h2>
           {!isAnalyzing && (
             <button className="btn-icon" onClick={() => { cancelRef.current = true; onClose(); }}>
@@ -280,7 +287,7 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
             value={username}
             onChange={(e) => setUsername(e.target.value)}
             disabled={isAnalyzing || isLoading}
-            placeholder="chess.com Benutzername"
+            placeholder={tr('chess.com Benutzername', 'Chess.com username')}
             style={{
               flex: 1,
               minWidth: '180px',
@@ -292,13 +299,13 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
               fontSize: '0.88rem',
             }}
           />
-          <button className="btn-icon" onClick={() => shiftMonth(-1)} disabled={isAnalyzing || isLoading} title="Vorheriger Monat">
+          <button className="btn-icon" onClick={() => shiftMonth(-1)} disabled={isAnalyzing || isLoading} title={tr('Vorheriger Monat', 'Previous month')}>
             <ChevronLeft size={18} />
           </button>
           <span style={{ minWidth: '130px', textAlign: 'center', color: '#ffffff', fontWeight: 600, fontSize: '0.9rem' }}>
-            {MONTH_NAMES[month - 1]} {year}
+            {monthNames[month - 1]} {year}
           </span>
-          <button className="btn-icon" onClick={() => shiftMonth(1)} disabled={isAnalyzing || isLoading || isCurrentMonth} title="Nächster Monat">
+          <button className="btn-icon" onClick={() => shiftMonth(1)} disabled={isAnalyzing || isLoading || isCurrentMonth} title={tr('Nächster Monat', 'Next month')}>
             <ChevronRight size={18} />
           </button>
           <button
@@ -308,7 +315,7 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
             style={{ fontSize: '0.8rem', padding: '7px 12px' }}
           >
             {isLoading ? <Loader2 size={14} className="spin" /> : <RefreshCcw size={14} />}
-            <span>Neu laden</span>
+            <span>{tr('Neu laden', 'Reload')}</span>
           </button>
         </div>
 
@@ -323,14 +330,14 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
           <>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', fontSize: '0.85rem', color: '#a8a6a0' }}>
               <span>
-                <strong style={{ color: '#ffffff' }}>{entries.length}</strong> Partien gefunden ·{' '}
-                <strong style={{ color: '#81b64c' }}>{newCount} neu</strong> · {entries.length - newCount} bereits im Archiv
-                {entries.some((e) => !e.analyzable) && <> · {entries.filter((e) => !e.analyzable).length} nicht lesbar</>}
+                <strong style={{ color: '#ffffff' }}>{entries.length}</strong> {tr('Partien gefunden', 'games found')} ·{' '}
+                <strong style={{ color: '#81b64c' }}>{newCount} {tr('neu', 'new')}</strong> · {entries.length - newCount} {tr('bereits im Archiv', 'already archived')}
+                {entries.some((e) => !e.analyzable) && <> · {entries.filter((e) => !e.analyzable).length} {tr('nicht lesbar', 'unreadable')}</>}
               </span>
               {newCount > 0 && !isAnalyzing && (
                 <span style={{ display: 'flex', gap: '8px' }}>
-                  <button className="btn-secondary" onClick={() => setAllSelected(true)} style={{ fontSize: '0.72rem', padding: '3px 8px' }}>Alle auswählen</button>
-                  <button className="btn-secondary" onClick={() => setAllSelected(false)} style={{ fontSize: '0.72rem', padding: '3px 8px' }}>Keine</button>
+                  <button className="btn-secondary" onClick={() => setAllSelected(true)} style={{ fontSize: '0.72rem', padding: '3px 8px' }}>{tr('Alle auswählen', 'Select all')}</button>
+                  <button className="btn-secondary" onClick={() => setAllSelected(false)} style={{ fontSize: '0.72rem', padding: '3px 8px' }}>{tr('Keine', 'None')}</button>
                 </span>
               )}
             </div>
@@ -374,7 +381,7 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
                     {entry.result}
                   </span>
                   <span style={{ fontSize: '0.7rem', fontWeight: 800, padding: '2px 8px', borderRadius: '5px', background: entry.isNew ? 'rgba(129, 182, 76, 0.18)' : 'rgba(110, 109, 107, 0.15)', color: entry.isNew ? '#96c860' : '#7d7b74' }}>
-                    {entry.isNew ? 'Neu' : !entry.analyzable ? 'Nicht lesbar' : 'Archiv'}
+                    {entry.isNew ? tr('Neu', 'New') : !entry.analyzable ? tr('Nicht lesbar', 'Unreadable') : tr('Archiv', 'Archived')}
                   </span>
                 </div>
               ))}
@@ -388,10 +395,10 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', color: '#81b64c', fontWeight: 600 }}>
               <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <Loader2 size={14} className="spin" />
-                Partie {gameProgress.current} von {gameProgress.total}
+                {tr(`Partie ${gameProgress.current} von ${gameProgress.total}`, `Game ${gameProgress.current} of ${gameProgress.total}`)}
               </span>
               <span style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <span>Zug {moveProgress.current} von {moveProgress.total}</span>
+                <span>{tr(`Zug ${moveProgress.current} von ${moveProgress.total}`, `Move ${moveProgress.current} of ${moveProgress.total}`)}</span>
                 <button
                   type="button"
                   className="btn-cancel"
@@ -399,7 +406,7 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
                   disabled={cancelRequested}
                   style={{ fontSize: '0.72rem', padding: '3px 10px' }}
                 >
-                  <Ban size={12} /> {cancelRequested ? 'Abbrechen...' : 'Abbrechen'}
+                  <Ban size={12} /> {cancelRequested ? tr('Abbrechen...', 'Cancelling...') : tr('Abbrechen', 'Cancel')}
                 </button>
               </span>
             </div>
@@ -414,9 +421,9 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
           <div style={{ background: '#2d4a1e', border: '1px solid #4a7a2e', color: '#b5d48a', padding: '10px 14px', borderRadius: '8px', marginBottom: '14px', fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
             <CheckCircle2 size={16} />
             {result.cancelled
-              ? <>Abgebrochen — {result.saved} von {result.saved + result.failed} Partie(n) gespeichert.</>
-              : <>{result.saved} Partie{result.saved === 1 ? '' : 'n'} analysiert und gespeichert.</>}
-            {result.failed > 0 && <span style={{ color: '#ff9c8a' }}>&nbsp;{result.failed} fehlgeschlagen.</span>}
+              ? tr(`Abgebrochen — ${result.saved} von ${result.saved + result.failed} Partie(n) gespeichert.`, `Cancelled — ${result.saved} of ${result.saved + result.failed} game(s) saved.`)
+              : tr(`${result.saved} Partie${result.saved === 1 ? '' : 'n'} analysiert und gespeichert.`, `${result.saved} game${result.saved === 1 ? '' : 's'} analyzed and saved.`)}
+            {result.failed > 0 && <span style={{ color: '#ff9c8a' }}>&nbsp;{result.failed} {tr('fehlgeschlagen.', 'failed.')}</span>}
           </div>
         )}
 
@@ -429,7 +436,7 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
             style={{ flex: 1, padding: '10px' }}
           >
             <CloudDownload size={16} />
-            <span>{pipelineBusy ? 'Erstelle Hintergrund-Job …' : 'Neue Partien im Hintergrund synchronisieren'}</span>
+            <span>{pipelineBusy ? tr('Erstelle Hintergrund-Job …', 'Creating background job…') : tr('Neue Partien im Hintergrund synchronisieren', 'Sync new games in background')}</span>
           </button>
         </div>
         {pipelineMsg && <div style={{ color: '#a8a6a0', fontSize: '0.8rem', marginTop: '6px' }}>{pipelineMsg}</div>}
@@ -439,7 +446,7 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
           {phase === 'done' ? (
             <button className="btn-primary" onClick={() => { cancelRef.current = true; onClose(); }} style={{ flex: 1, padding: '12px' }}>
               <CheckCircle2 size={18} />
-              <span>Schließen</span>
+              <span>{tr('Schließen', 'Close')}</span>
             </button>
           ) : (
             <button
@@ -451,12 +458,12 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
               {isAnalyzing ? (
                 <>
                   <Loader2 size={18} />
-                  <span>Analysiere ({gameProgress.current}/{gameProgress.total})...</span>
+                  <span>{tr(`Analysiere (${gameProgress.current}/${gameProgress.total})...`, `Analyzing (${gameProgress.current}/${gameProgress.total})...`)}</span>
                 </>
               ) : (
                 <>
                   <CloudDownload size={18} />
-                  <span>{selectedCount} neue Partien analysieren &amp; speichern (Tiefe {depth})</span>
+                  <span>{tr(`${selectedCount} neue Partien analysieren & speichern (Tiefe ${depth})`, `Analyze & save ${selectedCount} new games (Depth ${depth})`)}</span>
                 </>
               )}
             </button>
@@ -466,7 +473,7 @@ export const ChessComImportModal: React.FC<ChessComImportModalProps> = ({
         {selectedCount > 0 && phase === 'idle' && (
           <div style={{ marginTop: '10px', fontSize: '0.75rem', color: '#7d7b74', display: 'flex', alignItems: 'center', gap: '6px' }}>
             <XCircle size={12} />
-            Bereits archivierte Partien werden automatisch übersprungen. Die Analyse kann je nach Partienanzahl einige Minuten dauern.
+            {tr('Bereits archivierte Partien werden automatisch übersprungen. Die Analyse kann je nach Partienanzahl einige Minuten dauern.', 'Already archived games are skipped automatically. Analysis may take a few minutes depending on game count.')}
           </div>
         )}
       </div>

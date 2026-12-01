@@ -3,6 +3,7 @@ import { formatEval } from '../utils/analysis';
 import { Chess } from 'chess.js';
 import { Cpu } from 'lucide-react';
 import { principalVariationSan } from '../utils/reviewPresentation';
+import { useI18n } from '../utils/i18n';
 
 interface TopMove {
   uci: string;
@@ -49,6 +50,7 @@ export const TopMovesPanel: React.FC<TopMovesProps> = ({
   provisional = false,
   evaluationAvailable = true,
 }) => {
+  const { tr } = useI18n();
   const evalText = formatEval(currentEvalCp, currentEvalMate);
   const isPositiveEval = (currentEvalMate && currentEvalMate > 0) || (!currentEvalMate && currentEvalCp >= 0);
 
@@ -76,10 +78,10 @@ export const TopMovesPanel: React.FC<TopMovesProps> = ({
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <Cpu size={15} color="#81b64c" />
           <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#ffffff' }}>
-            Stockfish Top 3 · nächste Züge
+            {tr('Stockfish Top 3 · nächste Züge', 'Stockfish Top 3 · next moves')}
           </span>
           <span style={{ fontSize: '0.7rem', color: '#7d7b74', fontWeight: 600 }}>
-            Tiefe {depth || '—'}{provisional ? ' · vorläufig' : ''}
+            {tr('Tiefe', 'Depth')} {depth || '—'}{provisional ? tr(' · vorläufig', ' · provisional') : ''}
           </span>
         </div>
         <div
@@ -103,11 +105,11 @@ export const TopMovesPanel: React.FC<TopMovesProps> = ({
         {isLoading ? (
           <div style={{ padding: '12px 14px', color: '#7d7b74', fontSize: '0.82rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
             <div className="spin-dot" />
-            Stockfish rechnet...
+            {tr('Stockfish rechnet...', 'Stockfish calculating...')}
           </div>
         ) : topMoves.length === 0 ? (
           <div style={{ padding: '12px 14px', color: '#7d7b74', fontSize: '0.82rem' }}>
-            Kein Zug verfügbar
+            {tr('Kein Zug verfügbar', 'No move available')}
           </div>
         ) : (
           topMoves.map((move, idx) => {
@@ -153,7 +155,7 @@ export const TopMovesPanel: React.FC<TopMovesProps> = ({
                   </span>
                   <div style={{ minWidth: 0 }}>
                     <div style={{ fontWeight: 700, fontSize: '0.95rem', color: '#ffffff' }}>
-                      <button className="top-move-explore" onClick={() => onPlayLine?.(move.pv[0] === move.uci ? move.pv : [move.uci, ...move.pv])} disabled={!onPlayLine} title="Diese Variante auf dem Brett ausprobieren">{san} <small>Variante ansehen</small></button>
+                      <button className="top-move-explore" onClick={() => onPlayLine?.(move.pv[0] === move.uci ? move.pv : [move.uci, ...move.pv])} disabled={!onPlayLine} title={tr('Diese Variante auf dem Brett ausprobieren', 'Try this line on the board')}>{san} <small>{tr('Variante ansehen', 'View line')}</small></button>
                     </div>
                     {continuation && (
                       <div className="top-move-continuation">

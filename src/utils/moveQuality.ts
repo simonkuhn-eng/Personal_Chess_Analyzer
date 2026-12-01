@@ -1,10 +1,13 @@
 import type { MoveAnalysis, MoveQuality } from '../types/chess';
 import { moveCategory, reviewBadgeQuality } from './analysis';
+import { getActiveLanguage } from './i18n';
 
 export const QUALITY_ORDER: MoveQuality[] = ['brilliant', 'great', 'best', 'excellent', 'good', 'book', 'inaccuracy', 'mistake', 'miss', 'blunder'];
-const labels: Record<MoveQuality, string> = { brilliant: 'Brillant', great: 'Großartig', best: 'Bester Zug', excellent: 'Exzellent', good: 'Gut', book: 'Buch', inaccuracy: 'Ungenauigkeit', mistake: 'Fehler', miss: 'Verpasste Chance', blunder: 'Patzer' };
+const labelsDe: Record<MoveQuality, string> = { brilliant: 'Brillant', great: 'Großartig', best: 'Bester Zug', excellent: 'Exzellent', good: 'Gut', book: 'Buch', inaccuracy: 'Ungenauigkeit', mistake: 'Fehler', miss: 'Verpasste Chance', blunder: 'Patzer' };
+const labelsEn: Record<MoveQuality, string> = { brilliant: 'Brilliant', great: 'Great', best: 'Best Move', excellent: 'Excellent', good: 'Good', book: 'Book', inaccuracy: 'Inaccuracy', mistake: 'Mistake', miss: 'Missed Win', blunder: 'Blunder' };
 export function qualityAppearance(quality: MoveQuality) {
   const safe = QUALITY_ORDER.includes(quality) ? quality : 'good';
+  const labels = getActiveLanguage() === 'en' ? labelsEn : labelsDe;
   return { quality: safe, label: labels[safe], color: 'var(--color-' + safe + ')', foreground: '#ffffff' };
 }
 

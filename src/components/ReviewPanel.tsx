@@ -7,6 +7,7 @@ import { MoveQualitySummary } from './MoveQualitySummary';
 import { reviewMoveRows } from '../utils/reviewPresentation';
 import { resolvePlayerColor } from '../utils/moveInsights';
 import { isReliableGame, isReliableGameMove } from '../utils/evaluationReliability';
+import { useI18n } from '../utils/i18n';
 import {
   ChevronLeft,
   ChevronRight,
@@ -76,6 +77,7 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
   evalChartNode,
   isCompactLayout = false,
 }) => {
+  const { tr } = useI18n();
   const [mobileSheet, setMobileSheet] = useState<MobileSheetTab>(null);
   const ribbonRef = useRef<HTMLDivElement>(null);
 
@@ -189,7 +191,7 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
       <div className="review-players-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
         <div style={{ background: '#161512', padding: '8px 10px', borderRadius: '8px', border: '1px solid #3a372f' }}>
           <div style={{ fontSize: '0.76rem', color: '#a8a6a0', display: 'flex', justifyContent: 'space-between' }}>
-            <span>♔ Weiß</span>
+            <span>♔ {tr('Weiß', 'White')}</span>
             {game.whiteElo && <span>{game.whiteElo}</span>}
           </div>
           <div style={{ fontWeight: 700, fontSize: '0.9rem', color: '#ffffff', margin: '2px 0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -199,13 +201,13 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
             <span style={{ fontSize: '1.05rem', fontWeight: 800, color: '#81b64c' }}>
               {reliable ? `${game.accuracyWhite}%` : '—'}
             </span>
-            <span style={{ fontSize: '0.7rem', color: '#a8a6a0' }}>Genauigkeit</span>
+            <span style={{ fontSize: '0.7rem', color: '#a8a6a0' }}>{tr('Genauigkeit', 'Accuracy')}</span>
           </div>
         </div>
 
         <div style={{ background: '#161512', padding: '8px 10px', borderRadius: '8px', border: '1px solid #3a372f' }}>
           <div style={{ fontSize: '0.76rem', color: '#a8a6a0', display: 'flex', justifyContent: 'space-between' }}>
-            <span>♚ Schwarz</span>
+            <span>♚ {tr('Schwarz', 'Black')}</span>
             {game.blackElo && <span>{game.blackElo}</span>}
           </div>
           <div style={{ fontWeight: 700, fontSize: '0.9rem', color: '#ffffff', margin: '2px 0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -215,7 +217,7 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
             <span style={{ fontSize: '1.05rem', fontWeight: 800, color: '#81b64c' }}>
               {reliable ? `${game.accuracyBlack}%` : '—'}
             </span>
-            <span style={{ fontSize: '0.7rem', color: '#a8a6a0' }}>Genauigkeit</span>
+            <span style={{ fontSize: '0.7rem', color: '#a8a6a0' }}>{tr('Genauigkeit', 'Accuracy')}</span>
           </div>
         </div>
       </div>
@@ -227,7 +229,7 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
           style={{ flex: '1 1 160px', padding: '7px 10px', fontSize: '0.8rem' }}
         >
           <RefreshCcw size={14} />
-          <span>Mit Stockfish neu analysieren</span>
+          <span>{tr('Mit Stockfish neu analysieren', 'Re-analyze with Stockfish')}</span>
         </button>
 
         {playerMistakes.length > 0 && (
@@ -237,7 +239,7 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
             onClick={() => { setMobileSheet(null); onStartTraining(); }}
           >
             <Dumbbell size={15} />
-            Fehler und Chancen trainieren ({playerMistakes.length})
+            {tr('Fehler und Chancen trainieren', 'Train mistakes & chances')} ({playerMistakes.length})
           </button>
         )}
       </div>
@@ -250,7 +252,7 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
         <div>
           <div className="review-current-move-top">
             <div className="review-current-move-badges">
-              {isReliableGameMove(game, currentMove) ? <QualityPill quality={reviewBadgeQuality(currentMove)} /> : <span>Bewertung unsicher</span>}
+              {isReliableGameMove(game, currentMove) ? <QualityPill quality={reviewBadgeQuality(currentMove)} /> : <span>{tr('Bewertung unsicher', 'Uncertain eval')}</span>}
               {isReliableGameMove(game, currentMove) && moveCategory(currentMove) !== 'miss' && currentMove.openingAnnotation && (currentMove.quality === 'mistake' || currentMove.quality === 'blunder' || currentMove.quality === 'inaccuracy') && (
                 <QualityPill quality={currentMove.quality} />
               )}
@@ -260,7 +262,7 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
               </span>
             </div>
             <span className="review-current-eval">
-              {isReliableGameMove(game, currentMove) ? formatEval(currentMove.evalAfter.scoreCp, currentMove.evalAfter.mate) : 'Vorläufig'}
+              {isReliableGameMove(game, currentMove) ? formatEval(currentMove.evalAfter.scoreCp, currentMove.evalAfter.mate) : tr('Vorläufig', 'Provisional')}
             </span>
           </div>
 
@@ -274,10 +276,10 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
                 className="btn-secondary"
                 onClick={() => {
                   if (insideSheet) setMobileSheet(null);
-                  onExplore(currentPly - 1, [currentMove.uci, ...currentMove.evalAfter.pv], 'Partiezug + Gegnerantwort', true);
+                  onExplore(currentPly - 1, [currentMove.uci, ...currentMove.evalAfter.pv], tr('Partiezug + Gegnerantwort', 'Game move + reply'), true);
                 }}
               >
-                Partiezug und Antwort prüfen
+                {tr('Partiezug und Antwort prüfen', 'Check move & reply')}
               </button>
             )}
             {currentMove.evalBefore.pv.length > 0 && currentMove.evalBefore.bestMoveUci !== currentMove.uci && (
@@ -285,10 +287,10 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
                 className="btn-secondary"
                 onClick={() => {
                   if (insideSheet) setMobileSheet(null);
-                  onExplore(currentPly - 1, currentMove.evalBefore.pv, 'Enginealternative', true);
+                  onExplore(currentPly - 1, currentMove.evalBefore.pv, tr('Enginealternative', 'Engine alternative'), true);
                 }}
               >
-                Alternative vergleichen
+                {tr('Alternative vergleichen', 'Compare alternative')}
               </button>
             )}
             {!isCompactLayout && !insideSheet && onAskAiCoach && (
@@ -296,10 +298,10 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
                 type="button"
                 className="btn-ai-coach"
                 onClick={onAskAiCoach}
-                title="Zug mit Antigravity KI (Hydrogen/Neon) in einfachen Schachregeln erklären lassen"
+                title={tr('Zug mit Antigravity KI (Hydrogen/Neon) in einfachen Schachregeln erklären lassen', 'Explain this move with Antigravity AI using simple chess principles')}
               >
                 <Sparkles size={13} />
-                <span>Zug erklären (KI)</span>
+                <span>{tr('Zug erklären (KI)', 'Explain Move (AI)')}</span>
               </button>
             )}
           </div>
@@ -308,17 +310,17 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', color: '#a8a6a0', fontSize: '0.82rem' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
             <Sparkles size={16} color="#81b64c" style={{ flexShrink: 0 }} />
-            <span>Wähle einen Zug in der Liste oder ziehe direkt am Brett.</span>
+            <span>{tr('Wähle einen Zug in der Liste oder ziehe direkt am Brett.', 'Select a move in the list or play directly on the board.')}</span>
           </div>
           {!isCompactLayout && !insideSheet && onAskAiCoach && (
             <button
               type="button"
               className="btn-ai-coach"
               onClick={onAskAiCoach}
-              title="Stellung mit Antigravity KI (Hydrogen/Neon) erklären lassen"
+              title={tr('Stellung mit Antigravity KI (Hydrogen/Neon) erklären lassen', 'Explain position with Antigravity AI')}
             >
               <Sparkles size={13} />
-              <span>KI-Erklärung</span>
+              <span>{tr('KI-Erklärung', 'AI Explain')}</span>
             </button>
           )}
         </div>
@@ -363,7 +365,7 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
       <div className="review-panel-header">
         {!reliable && (
           <p className="analysis-warning" role="status" style={{ marginBottom: '6px' }}>
-            Analyse unvollständig oder zu flach für belastbare Lernurteile. Bitte mit mindestens Tiefe 12 neu analysieren.
+            {tr('Analyse unvollständig oder zu flach für belastbare Lernurteile. Bitte mit mindestens Tiefe 12 neu analysieren.', 'Analysis incomplete or too shallow for reliable verdicts. Please re-analyze at depth 12 or higher.')}
           </p>
         )}
         <div className="review-header-summary-row">
@@ -378,20 +380,20 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
               type="button"
               className="btn-secondary btn-sm"
               onClick={onReanalyze}
-              title="Mit Stockfish neu analysieren"
+              title={tr('Mit Stockfish neu analysieren', 'Re-analyze with Stockfish')}
             >
               <RefreshCcw size={13} />
-              <span>Neu</span>
+              <span>{tr('Neu', 'Re-run')}</span>
             </button>
             {!isCompactLayout && (onToggleAiCoach || onAskAiCoach) && (
               <button
                 type="button"
                 className={`btn-secondary btn-sm btn-ai-coach-mini ${isAiCoachOpen ? 'active' : ''}`}
                 onClick={onToggleAiCoach || onAskAiCoach}
-                title="KI-Zugerklärung öffnen/schließen (nur Desktop)"
+                title={tr('KI-Zugerklärung öffnen/schließen (nur Desktop)', 'Toggle AI move explanation (Desktop only)')}
               >
                 <Sparkles size={13} />
-                <span>KI</span>
+                <span>{tr('KI', 'AI')}</span>
               </button>
             )}
             {playerMistakes.length > 0 && (
@@ -399,10 +401,10 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
                 type="button"
                 className="btn-primary btn-sm"
                 onClick={onStartTraining}
-                title={`Fehler trainieren (${playerMistakes.length})`}
+                title={`${tr('Fehler trainieren', 'Train mistakes')} (${playerMistakes.length})`}
               >
                 <Dumbbell size={14} />
-                <span>Trainieren ({playerMistakes.length})</span>
+                <span>{tr('Trainieren', 'Train')} ({playerMistakes.length})</span>
               </button>
             )}
           </div>
@@ -441,19 +443,19 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
               className="btn-secondary review-mobile-step-btn"
               onClick={() => onSelectPly(Math.max(0, currentPly - 1))}
               disabled={currentPly === 0}
-              aria-label="Zurück"
+              aria-label={tr('Zurück', 'Back')}
             >
               <ChevronLeft size={20} />
-              <span>Zurück</span>
+              <span>{tr('Zurück', 'Back')}</span>
             </button>
             <button
               type="button"
               className="btn-secondary review-mobile-step-btn"
               onClick={() => onSelectPly(Math.min(game.moves.length, currentPly + 1))}
               disabled={atEnd}
-              aria-label="Vor"
+              aria-label={tr('Vor', 'Next')}
             >
-              <span>Vor</span>
+              <span>{tr('Vor', 'Next')}</span>
               <ChevronRight size={20} />
             </button>
           </div>
@@ -474,7 +476,7 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
               onClick={() => toggleMobileSheet('moves')}
             >
               <List size={17} />
-              <span>Züge</span>
+              <span>{tr('Züge', 'Moves')}</span>
             </button>
             <button
               type="button"
@@ -483,7 +485,7 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
               onClick={() => toggleMobileSheet('info')}
             >
               <BarChart3 size={17} />
-              <span>Partie</span>
+              <span>{tr('Partie', 'Game')}</span>
             </button>
             <button
               type="button"
@@ -491,7 +493,7 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
               onClick={onFlipBoard}
             >
               <RotateCcw size={17} />
-              <span>Drehen</span>
+              <span>{tr('Drehen', 'Flip')}</span>
             </button>
           </div>
         </div>
@@ -539,9 +541,9 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
             </button>
           </div>
 
-          <button className="btn-secondary" onClick={onFlipBoard} title="Brett drehen">
+          <button className="btn-secondary" onClick={onFlipBoard} title={tr('Brett drehen', 'Flip board')}>
             <RotateCcw size={16} />
-            <span>Drehen</span>
+            <span>{tr('Drehen', 'Flip')}</span>
           </button>
         </div>
       )}

@@ -27,7 +27,7 @@ with sync_playwright() as p:
 
     fresh = page_for('fresh')
     fresh.get_by_role('heading', name='Willkommen beim Personal Chess Analyzer').wait_for()
-    ok('First run has own setup action and no foreign profile', fresh.get_by_role('button', name='Konten und Engine einrichten').count() == 1 and 'PlayerA' not in fresh.locator('body').inner_text())
+    ok('First run has own setup action and no foreign profile', fresh.get_by_role('button', name='Konten und Engine einrichten').count() == 1 and 'LegacyUser' not in fresh.locator('body').inner_text())
     for width, height in [(1400, 920), (1100, 700)]:
         fresh.set_viewport_size({'width': width, 'height': height})
         bounds = fresh.locator('.nav-links').evaluate('node=>[...node.querySelectorAll("button")].map(item=>{let r=item.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom};})')

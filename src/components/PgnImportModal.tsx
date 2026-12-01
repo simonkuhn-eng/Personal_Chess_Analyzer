@@ -5,6 +5,7 @@ import { isReliableGame } from '../utils/evaluationReliability';
 import { GameAnalysis } from '../types/chess';
 import { ChessComGameSummary } from '../types/electron';
 import { X, Play, FileText, Loader2, CloudDownload, Ban } from 'lucide-react';
+import { useI18n } from '../utils/i18n';
 
 interface PgnImportModalProps {
   onClose: () => void;
@@ -27,6 +28,7 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
   initialPgn,
   onOpenExistingGame,
 }) => {
+  const { tr } = useI18n();
   // T21: Escape schließt den Dialog (gleiches Verhalten wie der X-Button)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -59,7 +61,7 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
 
   const handleStartAnalysis = async () => {
     if (!pgnText.trim()) {
-      setErrorMsg('Bitte füge einen PGN-Text ein.');
+      setErrorMsg(tr('Bitte füge einen PGN-Text ein.', 'Please paste a PGN first.'));
       return;
     }
 
@@ -83,9 +85,9 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
     } catch (err: unknown) {
       setIsAnalyzing(false);
       if (err instanceof AnalysisCancelledError) {
-        setStatusMsg('Analyse abgebrochen.');
+        setStatusMsg(tr('Analyse abgebrochen.', 'Analysis cancelled.'));
       } else {
-        setErrorMsg((err as Error).message || 'Fehler beim Analysieren des PGNs');
+        setErrorMsg((err as Error).message || tr('Fehler beim Analysieren des PGNs', 'Failed to analyze PGN'));
       }
     }
   };
@@ -93,7 +95,7 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
   const handleChessComImport = async () => {
     const api = window.electronAPI;
     if (!api) {
-      setErrorMsg('Chess.com-Import ist nur in der Desktop-App verfügbar.');
+      setErrorMsg(tr('Chess.com-Import ist nur in der Desktop-App verfügbar.', 'Chess.com import is only available in the desktop app.'));
       return;
     }
 
@@ -110,7 +112,7 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
       const profile = await api.chesscom.fetchUserProfile(defaultPlayerName);
       if (!profile.exists) {
         setIsFetching(false);
-        setErrorMsg(`Chess.com-Benutzer "${defaultPlayerName}" wurde nicht gefunden.`);
+        setErrorMsg(tr(`Chess.com-Benutzer "${defaultPlayerName}" wurde nicht gefunden.`, `Chess.com user "${defaultPlayerName}" was not found.`));
         return;
       }
       if (cancelRef.current) return;
@@ -170,8 +172,8 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
       if (fresh.length === 0) {
         setStatusMsg(
           unreadable > 0
-            ? `Keine neuen Partien — ${unreadable} Partie(n) konnten nicht gelesen werden.`
-            : 'Keine neuen Partien in den letzten 30 Tagen — alles bereits geladen.'
+            ? tr(`Keine neuen Partien — ${unreadable} Partie(n) konnten nicht gelesen werden.`, `No new games — ${unreadable} game(s) could not be parsed.`)
+            : tr('Keine neuen Partien in den letzten 30 Tagen — alles bereits geladen.', 'No new games in the last 30 days — everything is up to date.')
         );
         return;
       }
@@ -218,11 +220,11 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
       setIsAnalyzing(false);
       setBatch(null);
 
-      const unreadNote = unreadable > 0 ? `, ${unreadable} nicht lesbar` : '';
+      const unreadNote = unreadable > 0 ? tr(`, ${unreadable} nicht lesbar`, `, ${unreadable} unreadable`) : '';
       if (cancelled) {
-        setStatusMsg(`Abgebrochen — ${saved} von ${fresh.length} Partien gespeichert${unreadNote}.`);
+        setStatusMsg(tr(`Abgebrochen — ${saved} von ${fresh.length} Partien gespeichert${unreadNote}.`, `Cancelled — ${saved} of ${fresh.length} games saved${unreadNote}.`));
       } else if (failed > 0) {
-        setStatusMsg(`${saved} Partien gespeichert, ${failed} übersprungen (Fehler)${unreadNote}.`);
+        setStatusMsg(tr(`${saved} Partien gespeichert, ${failed} übersprungen (Fehler)${unreadNote}.`, `${saved} games saved, ${failed} skipped (error)${unreadNote}.`));
       } else {
         onClose();
       }
@@ -230,13 +232,13 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
       setIsFetching(false);
       setIsAnalyzing(false);
       setBatch(null);
-      setErrorMsg((err as Error).message || 'Chess.com-Partien konnten nicht geladen werden.');
+      setErrorMsg((err as Error).message || tr('Chess.com-Partien konnten nicht geladen werden.', 'Could not fetch games from Chess.com.'));
     }
   };
 
   const handleLatestGame = async () => {
     const api = window.electronAPI;
-    if (!api) { setErrorMsg('Chess.com-Import ist nur in der Desktop-App verfügbar.'); return; }
+    if (!api) { setErrorMsg(tr('Chess.com-Import ist nur in der Desktop-App verfügbar.', 'Chess.com import is only available in the desktop app.')); return; }
     setErrorMsg(null);
     setStatusMsg(null);
     resetCancel();
@@ -246,7 +248,7 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
     try {
       const latest = await api.chesscom.fetchLatestGame(defaultPlayerName);
       if (cancelRef.current) return;
-      if (!latest) { setStatusMsg('Keine abgeschlossene Standardpartie auf Chess.com gefunden.'); return; }
+      if (!latest) { setStatusMsg(tr('Keine abgeschlossene Standardpartie auf Chess.com gefunden.', 'No completed standard game found on Chess.com.')); return; }
       const pgn = latest.timeClass ? `[TimeClass "${latest.timeClass}"]\n${latest.pgn}` : latest.pgn;
       setPgnText(pgn);
       const existing = await api.db.getGame(parsePgnMetadata(pgn).id);
@@ -263,8 +265,8 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
       if (latest.endTime) game.playedAt = new Date(latest.endTime * 1000).toISOString();
       await onAnalysisComplete(game, true);
     } catch (error) {
-      if (error instanceof AnalysisCancelledError) setStatusMsg('Analyse abgebrochen.');
-      else if (!cancelRef.current) setErrorMsg(error instanceof Error ? error.message : 'Die letzte Partie konnte nicht geladen werden.');
+      if (error instanceof AnalysisCancelledError) setStatusMsg(tr('Analyse abgebrochen.', 'Analysis cancelled.'));
+      else if (!cancelRef.current) setErrorMsg(error instanceof Error ? error.message : tr('Die letzte Partie konnte nicht geladen werden.', 'Could not load the latest game.'));
     } finally {
       setIsFetching(false);
       setIsAnalyzing(false);
@@ -273,12 +275,12 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
 
   return (
     <div className="modal-backdrop">
-      <div role="dialog" aria-modal="true" aria-label={initialPgn ? 'PGN erneut analysieren' : 'Partien laden'} className="modal-content" style={{ maxWidth: '620px' }}>
+      <div role="dialog" aria-modal="true" aria-label={initialPgn ? tr('PGN erneut analysieren', 'Re-analyze PGN') : tr('Partien laden', 'Load Games')} className="modal-content" style={{ maxWidth: '620px' }}>
         {/* Header */}
         <div className="modal-header">
           <h2 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <FileText size={20} color="#81b64c" />
-            <span>{initialPgn ? 'PGN erneut analysieren' : 'Partien laden'}</span>
+            <span>{initialPgn ? tr('PGN erneut analysieren', 'Re-analyze PGN') : tr('Partien laden', 'Load Games')}</span>
           </h2>
           {!isAnalyzing && !isFetching && (
             <button className="btn-icon" onClick={() => { cancelRef.current = true; onClose(); }}>
@@ -288,15 +290,15 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
         </div>
 
         {!initialPgn && <section style={{ border: '1px solid #2e2b24', borderRadius: 8, padding: 12, marginBottom: 16 }}>
-          <p style={{ fontSize: '0.85rem', color: '#a8a6a0', marginBottom: 10 }}>Von Chess.com laden · {defaultPlayerName}</p>
+          <p style={{ fontSize: '0.85rem', color: '#a8a6a0', marginBottom: 10 }}>{tr('Von Chess.com laden', 'Fetch from Chess.com')} · {defaultPlayerName}</p>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button type="button" className="btn-secondary" disabled={isAnalyzing || isFetching || !defaultPlayerName.trim()} onClick={handleLatestGame}
-              title="Öffnet genau deine zuletzt abgeschlossene Standardpartie. Bereits vorhandene Analysen werden direkt geöffnet.">
-              <CloudDownload size={16} /> Nur letzte Partie laden
+              title={tr('Öffnet genau deine zuletzt abgeschlossene Standardpartie. Bereits vorhandene Analysen werden direkt geöffnet.', 'Opens your latest completed standard game directly.')}>
+              <CloudDownload size={16} /> {tr('Nur letzte Partie laden', 'Load latest game')}
             </button>
             <button type="button" className="btn-secondary btn-sm" disabled={isAnalyzing || isFetching || !defaultPlayerName.trim()} onClick={handleChessComImport}>
               {isFetching ? <Loader2 size={14} className="spin" /> : <CloudDownload size={14} />}
-              {isFetching ? 'Lade …' : 'Neue Partien (30 Tage)'}
+              {isFetching ? tr('Lade …', 'Loading…') : tr('Neue Partien (30 Tage)', 'New games (30 days)')}
             </button>
           </div>
         </section>}
@@ -304,7 +306,7 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
         {/* Text Area */}
         <div style={{ marginBottom: '14px' }}>
           <label style={{ display: 'block', fontSize: '0.85rem', color: '#a8a6a0', marginBottom: '6px' }}>
-            Füge deinen PGN-Text von Chess.com oder Lichess hier ein:
+            {tr('Füge deinen PGN-Text von Chess.com oder Lichess hier ein:', 'Paste your PGN from Chess.com or Lichess:')}
           </label>
           <textarea
             value={pgnText}
@@ -329,15 +331,15 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
         {/* Depth & Quick Sample Options */}
         <div className="pgn-options-row">
           <div className="pgn-depth-group">
-            <span>Tiefe:</span>
+            <span>{tr('Tiefe:', 'Depth:')}</span>
             <select
               value={depth}
               onChange={(e) => setDepth(Number(e.target.value))}
               disabled={isAnalyzing || isFetching}
             >
-              <option value={12}>Schnell (Tiefe 12)</option>
-              <option value={14}>Ausgewogen (Tiefe 14 - Empfohlen)</option>
-              <option value={18}>Tiefgründig (Tiefe 18)</option>
+              <option value={12}>{tr('Schnell (Tiefe 12)', 'Fast (Depth 12)')}</option>
+              <option value={14}>{tr('Ausgewogen (Tiefe 14 - Empfohlen)', 'Balanced (Depth 14 - Recommended)')}</option>
+              <option value={18}>{tr('Tiefgründig (Tiefe 18)', 'Deep (Depth 18)')}</option>
             </select>
           </div>
 
@@ -362,11 +364,11 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
               <span className="pgn-progress-label">
                 <Loader2 size={14} className="spin" />
                 {batch
-                  ? `Partie ${batch.current} von ${batch.total} · Zug ${progress.current}/${progress.total}`
-                  : `Stockfish analysiert Partie... Zug ${progress.current} von ${progress.total}`}
+                  ? tr(`Partie ${batch.current} von ${batch.total} · Zug ${progress.current}/${progress.total}`, `Game ${batch.current} of ${batch.total} · Move ${progress.current}/${progress.total}`)
+                  : tr(`Stockfish analysiert Partie... Zug ${progress.current} von ${progress.total}`, `Stockfish analyzing game… Move ${progress.current} of ${progress.total}`)}
               </span>
               <button type="button" className="btn-cancel" onClick={requestCancel} disabled={cancelRequested}>
-                <Ban size={14} /> {cancelRequested ? 'Abbrechen...' : 'Abbrechen'}
+                <Ban size={14} /> {cancelRequested ? tr('Abbrechen...', 'Cancelling...') : tr('Abbrechen', 'Cancel')}
               </button>
             </div>
             <div style={{ width: '100%', height: '8px', background: '#24231e', borderRadius: '4px', overflow: 'hidden' }}>
@@ -393,12 +395,12 @@ export const PgnImportModal: React.FC<PgnImportModalProps> = ({
             {isAnalyzing ? (
               <>
                 <Loader2 size={18} />
-                <span>Analysiere ({progress.current}/{progress.total})...</span>
+                <span>{tr(`Analysiere (${progress.current}/${progress.total})...`, `Analyzing (${progress.current}/${progress.total})...`)}</span>
               </>
             ) : (
               <>
                 <Play size={18} />
-                <span>Analyse starten</span>
+                <span>{tr('Analyse starten', 'Start Analysis')}</span>
               </>
             )}
           </button>

@@ -646,6 +646,7 @@ ipcMain.handle('ai-coach:explain', async (_, rawRequest: unknown) => {
     question: typeof r.question === 'string' ? r.question.slice(0, 1000) : undefined,
     conversationId: typeof r.conversationId === 'string' ? r.conversationId.slice(0, 80) : undefined,
     isPositionOnly: Boolean(r.isPositionOnly),
+    language: r.language === 'en' ? 'en' : 'de',
   };
 
   return await aiCoach.explainMove(req, (event) => {

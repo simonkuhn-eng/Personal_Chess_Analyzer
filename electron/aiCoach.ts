@@ -60,32 +60,36 @@ export function resolveAgyExecutable(): string | null {
   return null;
 }
 
-function summarizeToolName(rawToolName: string): { displayName: string; startSummary: string; doneSummary: string } {
+function summarizeToolName(
+  rawToolName: string,
+  lang: 'de' | 'en' = 'de',
+): { displayName: string; startSummary: string; doneSummary: string } {
   const normalized = rawToolName.replace(/^mcp_chess-engine_/, '');
+  const en = lang === 'en';
   switch (normalized) {
     case 'compare_moves':
       return {
         displayName: 'compare_moves',
-        startSummary: 'Stockfish vergleicht Kandidatenzüge …',
-        doneSummary: 'Züge mit Stockfish verglichen',
+        startSummary: en ? 'Stockfish comparing candidate moves …' : 'Stockfish vergleicht Kandidatenzüge …',
+        doneSummary: en ? 'Compared moves with Stockfish' : 'Züge mit Stockfish verglichen',
       };
     case 'evaluate_position':
       return {
         displayName: 'evaluate_position',
-        startSummary: 'Stockfish prüft Variante …',
-        doneSummary: 'Stellung mit Stockfish geprüft',
+        startSummary: en ? 'Stockfish checking line …' : 'Stockfish prüft Variante …',
+        doneSummary: en ? 'Position checked with Stockfish' : 'Stellung mit Stockfish geprüft',
       };
     case 'inspect_position':
       return {
         displayName: 'inspect_position',
-        startSummary: 'Bauernstruktur & Figurenstellung prüfen …',
-        doneSummary: 'Stellungsfakten geprüft',
+        startSummary: en ? 'Inspecting pawn structure & piece activity …' : 'Bauernstruktur & Figurenstellung prüfen …',
+        doneSummary: en ? 'Position facts checked' : 'Stellungsfakten geprüft',
       };
     default:
       return {
         displayName: normalized || 'tool',
-        startSummary: `Werkzeug ${normalized || 'tool'} läuft …`,
-        doneSummary: `Werkzeug ${normalized || 'tool'} abgeschlossen`,
+        startSummary: en ? `Running tool ${normalized || 'tool'} …` : `Werkzeug ${normalized || 'tool'} läuft …`,
+        doneSummary: en ? `Finished tool ${normalized || 'tool'}` : `Werkzeug ${normalized || 'tool'} abgeschlossen`,
       };
   }
 }
@@ -101,8 +105,19 @@ function safeDiffLines(fenBefore: string, moveCandidate?: string): string[] {
 
 export function buildCoachPrompt(req: AiCoachExplainRequest): string {
   const cleanQuestion = (req.question || '').trim().slice(0, 1000);
+  const en = req.language === 'en';
 
   if (req.conversationId) {
+    if (en) {
+      return [
+        'Answer the chess player’s follow-up question about the position we just discussed.',
+        'Respond in clear, friendly, practical English suitable for an improving club/amateur player.',
+        'Keep concrete variations short (max 1–3 moves) and connect the answer back to a practical rule of thumb.',
+        'You may optionally call a chess-engine tool (compare_moves, evaluate_position, inspect_position) if a quick verification helps.',
+        '',
+        `Follow-up: ${cleanQuestion || 'Could you explain this idea even more simply with a rule of thumb?'}`,
+      ].join('\n');
+    }
     return [
       'Beantworte die folgende Nachfrage des Schachspielers zur gerade besprochenen Stellung.',
       'Antworte auf Deutsch in lockerer Du-Form, praktisch und verständlich für Hobbyspieler.',
@@ -113,10 +128,12 @@ export function buildCoachPrompt(req: AiCoachExplainRequest): string {
     ].join('\n');
   }
 
-  const sideDe = req.color === 'b' ? 'Schwarz' : 'Weiß';
+  const sideLabel = en
+    ? (req.color === 'b' ? 'Black' : 'White')
+    : (req.color === 'b' ? 'Schwarz' : 'Weiß');
   const playedLabel = req.isPositionOnly
-    ? 'Ausgangsstellung vor dem ersten Zug'
-    : `${req.moveNumber}.${req.color === 'b' ? '.. ' : ' '}${req.playedSan} (${sideDe})`;
+    ? (en ? 'Starting position before the first move' : 'Ausgangsstellung vor dem ersten Zug')
+    : `${req.moveNumber}.${req.color === 'b' ? '.. ' : ' '}${req.playedSan} (${sideLabel})`;
 
   const playedFacts = !req.isPositionOnly ? safeDiffLines(req.fenBefore, req.playedUci || req.playedSan) : [];
   const bestDiffers =
@@ -125,6 +142,65 @@ export function buildCoachPrompt(req: AiCoachExplainRequest): string {
     req.bestMoveUci &&
     req.bestMoveUci !== req.playedUci;
   const bestFacts = bestDiffers ? safeDiffLines(req.fenBefore, req.bestMoveUci || req.bestMoveSan) : [];
+
+  if (en) {
+    const enLines: string[] = [
+      'You are a patient, practical chess coach helping an improving amateur/club player (around 800–1600 Elo).',
+      'Explain the move in clear, encouraging English.',
+      '',
+      'IMPORTANT COACHING RULES:',
+      '1. Focus on **transferable chess principles / rules of thumb** that help in future games (e.g., avoiding/creating doubled pawns, keeping tension instead of trading prematurely, piece activity, center control, development/tempo, king safety, open files, undefended pieces, basic tactical motifs).',
+      '2. Keep concrete variations short (**1–3 moves**, max 4 plies) with easy-to-follow consequences. Never dump 20-move engine lines or "mate in 40".',
+      '3. Refer clearly to pieces and squares using standard notation.',
+      '4. You have `chess-engine` MCP tools (`compare_moves`, `evaluate_position`, `inspect_position`) available if checking concrete replies helps, **but calling them is optional** when the explanation is already clear from the position and facts.',
+      '5. Use this clean Markdown structure:',
+    ];
+    if (req.isPositionOnly) {
+      enLines.push(
+        '### Quick Answer',
+        '### Position Overview & Key Features',
+        '### Practical Plan for the Side to Move',
+        '### Rule of Thumb for Future Games',
+      );
+    } else {
+      const moveHeading =
+        req.quality && ['blunder', 'mistake', 'inaccuracy', 'miss'].includes(req.quality)
+          ? `### Why ${req.playedSan} is problematic`
+          : `### What ${req.playedSan} achieves here`;
+      enLines.push('### Quick Answer', moveHeading);
+      if (bestDiffers) enLines.push(`### Why ${req.bestMoveSan} is better`);
+      enLines.push('### Rule of Thumb for Future Games');
+    }
+
+    enLines.push('', '---', 'GAME DATA:');
+    if (req.openingName) enLines.push(`- Opening: ${req.openingName}`);
+    if (req.playerColor) enLines.push(`- User perspective: ${req.playerColor === 'w' ? 'White' : 'Black'}`);
+    enLines.push(`- Situation to explain: ${playedLabel}`);
+    if (!req.isPositionOnly && req.quality) enLines.push(`- Engine quality label: ${req.quality}`);
+    if (typeof req.winChanceDrop === 'number' && Number.isFinite(req.winChanceDrop) && req.winChanceDrop > 0) {
+      enLines.push(`- Win-chance drop: ${req.winChanceDrop.toFixed(1)} percentage points`);
+    }
+    if (req.evalBeforeText) enLines.push(`- Evaluation before move: ${req.evalBeforeText}`);
+    if (req.evalAfterText) enLines.push(`- Evaluation after move: ${req.evalAfterText}`);
+    if (req.bestMoveSan && !req.isPositionOnly) {
+      enLines.push(`- Engine best move: ${req.bestMoveSan}${req.bestMoveUci ? ` (${req.bestMoveUci})` : ''}`);
+    }
+    if (req.bestLineSan?.length) enLines.push(`- Short engine line: ${req.bestLineSan.slice(0, 6).join(' ')}`);
+    if (req.afterLineSan?.length) enLines.push(`- Expected reply after played move: ${req.afterLineSan.slice(0, 6).join(' ')}`);
+    if (req.gameContextMovesSan?.length) enLines.push(`- Recent game moves: ${req.gameContextMovesSan.slice(-10).join(' ')}`);
+    enLines.push(`- FEN before move: ${req.fenBefore}`);
+    if (!req.isPositionOnly) enLines.push(`- FEN after move: ${req.fenAfter}`);
+    if (playedFacts.length > 0) {
+      enLines.push('', `STRUCTURAL FACTS FOR ${req.playedSan} (German notes from analyzer):`);
+      for (const fact of playedFacts) enLines.push(`- ${fact}`);
+    }
+    if (bestFacts.length > 0) {
+      enLines.push('', `STRUCTURAL FACTS FOR ${req.bestMoveSan} (German notes from analyzer):`);
+      for (const fact of bestFacts) enLines.push(`- ${fact}`);
+    }
+    if (cleanQuestion) enLines.push('', `PLAYER QUESTION: ${cleanQuestion}`);
+    return enLines.join('\n');
+  }
 
   const contextLines: string[] = [
     'Du bist ein geduldiger, praxisnaher Schachcoach für Hobbyspieler (ca. 800–1600 Elo).',
@@ -215,16 +291,23 @@ function writeFileAtomicSync(targetPath: string, content: string): void {
   fs.renameSync(tempPath, targetPath);
 }
 
-function translateCliError(rawMessage: string): string {
+function translateCliError(rawMessage: string, lang: 'de' | 'en' = 'de'): string {
   const lower = rawMessage.toLowerCase();
+  const en = lang === 'en';
   if (lower.includes('authentication required') || lower.includes('not authenticated') || lower.includes('login')) {
-    return 'Antigravity CLI ist nicht angemeldet. Bitte einmal „agy“ im Terminal öffnen und anmelden.';
+    return en
+      ? 'Antigravity CLI is not signed in. Please run "agy" once in your terminal to sign in.'
+      : 'Antigravity CLI ist nicht angemeldet. Bitte einmal „agy“ im Terminal öffnen und anmelden.';
   }
   if (lower.includes('quota') || lower.includes('rate limit') || lower.includes('exhausted')) {
-    return 'Modell-Kontingent aktuell erschöpft. Bitte anderes Modell (Hydrogen/Neon) wählen oder später erneut versuchen.';
+    return en
+      ? 'Model quota reached. Please switch models (Hydrogen/Neon) or try again shortly.'
+      : 'Modell-Kontingent aktuell erschöpft. Bitte anderes Modell (Hydrogen/Neon) wählen oder später erneut versuchen.';
   }
   if (lower.includes('timed out') || lower.includes('timeout')) {
-    return 'Zeitüberschreitung bei der KI-Antwort. Bitte erneut versuchen oder „Schnell“ wählen.';
+    return en
+      ? 'AI request timed out. Please try again.'
+      : 'Zeitüberschreitung bei der KI-Antwort. Bitte erneut versuchen oder „Schnell“ wählen.';
   }
   return rawMessage;
 }
@@ -385,10 +468,11 @@ export class AiCoachService {
       args.push('--conversation', request.conversationId);
     }
 
+    const reqLang: 'de' | 'en' = request.language === 'en' ? 'en' : 'de';
     onEvent({
       requestId,
       type: 'status',
-      message: `${request.modelFamily === 'neon' ? 'Gemini 4 Neon' : 'Gemini 4 Hydrogen'} wird gestartet …`,
+      message: `${request.modelFamily === 'neon' ? 'Gemini 4 Neon' : 'Gemini 4 Hydrogen'} ${reqLang === 'en' ? 'starting …' : 'wird gestartet …'}`,
     });
 
     return await new Promise<{ ok: boolean; error?: string }>((resolve) => {
@@ -418,7 +502,7 @@ export class AiCoachService {
           stdio: ['pipe', 'pipe', 'pipe'],
         });
       } catch (err) {
-        const msg = `Antigravity CLI konnte nicht gestartet werden: ${err instanceof Error ? err.message : String(err)}`;
+        const msg = `${reqLang === 'en' ? 'Failed to launch Antigravity CLI:' : 'Antigravity CLI konnte nicht gestartet werden:'} ${err instanceof Error ? err.message : String(err)}`;
         onEvent({ requestId, type: 'error', message: msg });
         finish(false, msg);
         return;
@@ -438,7 +522,7 @@ export class AiCoachService {
 
         const evtType = payload.event;
         if (evtType === 'init') {
-          onEvent({ requestId, type: 'status', message: 'KI analysiert Stellung …' });
+          onEvent({ requestId, type: 'status', message: reqLang === 'en' ? 'AI analyzing position …' : 'KI analysiert Stellung …' });
           return;
         }
 
@@ -452,10 +536,10 @@ export class AiCoachService {
             const toolInfo =
               su.tool_info && typeof su.tool_info === 'object' ? (su.tool_info as Record<string, unknown>) : {};
             const rawName = String(su.tool_name || toolInfo.name || 'tool');
-            const summaryInfo = summarizeToolName(rawName);
+            const summaryInfo = summarizeToolName(rawName, reqLang);
             const toolErr =
               toolInfo.error && typeof toolInfo.error === 'object'
-                ? String((toolInfo.error as Record<string, unknown>).message || 'Tool-Fehler')
+                ? String((toolInfo.error as Record<string, unknown>).message || 'Tool error')
                 : undefined;
             const durationSec =
               typeof su.duration_seconds === 'number' ? Math.round(su.duration_seconds * 10) / 10 : undefined;
@@ -476,7 +560,7 @@ export class AiCoachService {
             } else if (state === 'DONE') {
               const entry: AiCoachToolLogEntry = {
                 toolName: summaryInfo.displayName,
-                summary: toolErr ? `${summaryInfo.displayName}: Fehler` : summaryInfo.doneSummary,
+                summary: toolErr ? `${summaryInfo.displayName}: ${reqLang === 'en' ? 'Error' : 'Fehler'}` : summaryInfo.doneSummary,
                 durationSec,
                 status: toolErr ? 'error' : 'done',
                 error: toolErr,
@@ -534,8 +618,8 @@ export class AiCoachService {
             const rawErr =
               typeof res.error === 'string' && res.error
                 ? res.error
-                : `KI-Lauf beendet mit Status: ${status || 'UNBEKANNT'}`;
-            const friendly = translateCliError(rawErr);
+                : `${reqLang === 'en' ? 'AI run ended with status:' : 'KI-Lauf beendet mit Status:'} ${status || 'UNKNOWN'}`;
+            const friendly = translateCliError(rawErr, reqLang);
             onEvent({ requestId, type: 'error', message: friendly });
             finish(false, friendly);
           }
@@ -556,11 +640,11 @@ export class AiCoachService {
 
       proc.on('error', (err) => {
         if (this.cancelledIds.has(requestId)) {
-          onEvent({ requestId, type: 'error', message: 'Analyse abgebrochen.', cancelled: true });
-          finish(false, 'Analyse abgebrochen.');
+          onEvent({ requestId, type: 'error', message: reqLang === 'en' ? 'Analysis cancelled.' : 'Analyse abgebrochen.', cancelled: true });
+          finish(false, reqLang === 'en' ? 'Analysis cancelled.' : 'Analyse abgebrochen.');
           return;
         }
-        const msg = translateCliError(err.message);
+        const msg = translateCliError(err.message, reqLang);
         onEvent({ requestId, type: 'error', message: msg });
         finish(false, msg);
       });
@@ -571,13 +655,13 @@ export class AiCoachService {
           return;
         }
         if (this.cancelledIds.has(requestId)) {
-          onEvent({ requestId, type: 'error', message: 'Analyse abgebrochen.', cancelled: true });
-          finish(false, 'Analyse abgebrochen.');
+          onEvent({ requestId, type: 'error', message: reqLang === 'en' ? 'Analysis cancelled.' : 'Analyse abgebrochen.', cancelled: true });
+          finish(false, reqLang === 'en' ? 'Analysis cancelled.' : 'Analyse abgebrochen.');
           return;
         }
         const stderrText = stderrChunks.join('').trim();
-        const fallbackErr = stderrText || `Antigravity CLI wurde unerwartet beendet (Code ${code ?? 'unbekannt'}).`;
-        const friendly = translateCliError(fallbackErr);
+        const fallbackErr = stderrText || `${reqLang === 'en' ? 'Antigravity CLI exited unexpectedly' : 'Antigravity CLI wurde unerwartet beendet'} (Code ${code ?? 'unknown'}).`;
+        const friendly = translateCliError(fallbackErr, reqLang);
         onEvent({ requestId, type: 'error', message: friendly });
         finish(false, friendly);
       });
