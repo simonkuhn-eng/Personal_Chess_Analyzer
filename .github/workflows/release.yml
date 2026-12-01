@@ -49,7 +49,7 @@ jobs:
         run: npx tsx tests/trainingDeckUpgrade.mts
 
   build-windows:
-    name: Build Windows Portable ZIP
+    name: Build Windows Installer & Portable ZIP
     runs-on: windows-latest
     needs: verify
 
@@ -152,11 +152,51 @@ jobs:
           }
           Get-Item $zipOut | Select-Object Name, Length
 
-      - name: Upload Windows ZIP artifact
+      - name: Build Windows Setup Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $isccCmd = Get-Command iscc -ErrorAction SilentlyContinue
+          $iscc = if ($isccCmd) { $isccCmd.Source } else {
+            @('C:\Program Files (x86)\Inno Setup 6\ISCC.exe', 'C:\Program Files\Inno Setup 6\ISCC.exe') |
+              Where-Object { Test-Path $_ } |
+              Select-Object -First 1
+          }
+
+          if (-not $iscc) {
+            Write-Host 'Inno Setup not pre-installed; installing via Chocolatey...'
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Chocolatey innosetup install failed ($LASTEXITCODE)" }
+            $iscc = @('C:\Program Files (x86)\Inno Setup 6\ISCC.exe', 'C:\Program Files\Inno Setup 6\ISCC.exe') |
+              Where-Object { Test-Path $_ } |
+              Select-Object -First 1
+          }
+          if (-not $iscc) {
+            throw 'ISCC.exe could not be located after installation.'
+          }
+
+          $cleanVersion = ($env:RELEASE_TAG -replace '^v', '') -replace '[^0-9.].*$', ''
+          if (-not $cleanVersion) { $cleanVersion = '1.0.0' }
+          $baseName = "PersonalChessAnalyzer-$($env:RELEASE_TAG)-win32-x64-Setup"
+
+          & $iscc "/DMyAppVersion=$cleanVersion" "/DMyOutputBaseFilename=$baseName" 'build\installer.iss'
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup compiler failed with exit code $LASTEXITCODE"
+          }
+
+          $exeOut = Join-Path 'dist-release' "$baseName.exe"
+          if (-not (Test-Path $exeOut)) {
+            throw "Expected installer not found at $exeOut"
+          }
+          Get-Item $exeOut | Select-Object Name, Length
+
+      - name: Upload Windows release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: windows-release
-          path: dist-release/*.zip
+          path: |
+            dist-release/*.exe
+            dist-release/*.zip
 
   build-android:
     name: Build Android APK
@@ -236,15 +276,16 @@ jobs:
           ## Personal Chess Analyzer ${RELEASE_TAG}
 
           ### Downloads
-          - **Windows Portable (\`PersonalChessAnalyzer-${RELEASE_TAG}-win32-x64.zip\`):** Unzip and launch \`PersonalChessAnalyzer.exe\`. Includes official Stockfish (${STOCKFISH_TAG}) pre-bundled — no installation required.
-            > **Note:** Since this open-source build is not Authenticode-signed, Windows SmartScreen may show *"Windows protected your PC"*. Click **More info → Run anyway** to launch.
-          - **Android App (\`PersonalChessAnalyzer-${RELEASE_TAG}-android.apk\`):** Debug-signed APK with offline analysis, mistake cards, opening trainer, and LAN/USB sync.
+          - **Windows Installer (\`PersonalChessAnalyzer-${RELEASE_TAG}-win32-x64-Setup.exe\`):** Guided Windows setup wizard with Start Menu shortcut and clean uninstaller. Includes official Stockfish (${STOCKFISH_TAG}) pre-bundled (no admin rights required by default).
+          - **Windows Portable (\`PersonalChessAnalyzer-${RELEASE_TAG}-win32-x64.zip\`):** Unzip and launch \`PersonalChessAnalyzer.exe\` without installing. Includes official Stockfish (${STOCKFISH_TAG}).
+            > **Note:** Since these open-source builds are not Authenticode-signed, Windows SmartScreen may show *"Windows protected your PC"*. Click **More info → Run anyway** to run.
+          - **Android App (\`PersonalChessAnalyzer-${RELEASE_TAG}-android.apk\`):** Offline Stockfish WebAssembly analysis, mistake cards, opening trainer, and LAN/USB sync.
             > **Note:** Enable *"Install unknown apps"* on Android when sideloading the APK.
 
-          ### Verification & Third-Party Notices
+          ### Verification & License
           - Verify integrity with \`SHA256SUMS.txt\` (\`sha256sum -c SHA256SUMS.txt\`).
-          - Bundled Windows Stockfish binary comes from [official-stockfish/Stockfish ${STOCKFISH_TAG}](https://github.com/official-stockfish/Stockfish/releases/tag/${STOCKFISH_TAG}) (GNU GPLv3, license + \`THIRD-PARTY-NOTICES.txt\` included in the ZIP archive).
-          - Exact Stockfish ${STOCKFISH_TAG} source code archive: [\`${STOCKFISH_TAG}.tar.gz\`](https://github.com/official-stockfish/Stockfish/archive/refs/tags/${STOCKFISH_TAG}.tar.gz).
+          - Licensed under **GNU GPL v3.0** (see \`LICENSE\` and \`THIRD-PARTY-NOTICES.txt\` inside the package).
+          - Bundled Windows Stockfish binary comes from [official-stockfish/Stockfish ${STOCKFISH_TAG}](https://github.com/official-stockfish/Stockfish/releases/tag/${STOCKFISH_TAG}) (GNU GPL v3); upstream source archive: [\`${STOCKFISH_TAG}.tar.gz\`](https://github.com/official-stockfish/Stockfish/archive/refs/tags/${STOCKFISH_TAG}.tar.gz).
           EOF
 
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
