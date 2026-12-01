@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type { OpeningFocus, OpeningPhaseStats } from '../types/chess';
 import { AnalysisList } from './AnalysisList';
+import { useI18n } from '../utils/i18n';
 
 interface Props {
   rows: OpeningPhaseStats[];
@@ -12,6 +13,7 @@ interface Props {
 }
 
 export const OpeningPhasePanel: React.FC<Props> = ({ rows, windowMoves, onWindowChange, onErrors, onResponses, onOpenGameAt }) => {
+  const { tr } = useI18n();
   const [query, setQuery] = useState('');
   const [color, setColor] = useState('all');
   const [order, setOrder] = useState('frequent');
@@ -26,30 +28,30 @@ export const OpeningPhasePanel: React.FC<Props> = ({ rows, windowMoves, onWindow
     catch { setError('Das Auswertungsfenster konnte nicht gespeichert werden.'); }
     finally { setSaving(false); }
   };
-  return <section className="opening-phase-panel" aria-label="Eröffnungsqualität">
-    <div className="opening-phase-heading"><div><h3>Deine Eröffnungsphase</h3><p>Nur deine eigenen Züge 1–{windowMoves}. Spätere Fehler und die Gesamtgenauigkeit der Partie zählen hier nicht.</p></div>
-      <label>Auswerten bis Zug <select aria-label="Eröffnungsphase bis Zug" value={windowMoves} disabled={saving} onChange={event => void changeWindow(Number(event.target.value))}>
+  return <section className="opening-phase-panel" aria-label={tr('Eröffnungsqualität', 'Opening quality')}>
+    <div className="opening-phase-heading"><div><h3>{tr('Deine Eröffnungsphase', 'Your Opening Phase')}</h3><p>{tr(`Nur deine eigenen Züge 1–${windowMoves}. Spätere Fehler und die Gesamtgenauigkeit der Partie zählen hier nicht.`, `Counts only your own moves 1–${windowMoves}. Later mistakes and full-game accuracy are tracked separately.`)}</p></div>
+      <label>{tr('Auswerten bis Zug', 'Analyze up to move')} <select aria-label={tr('Eröffnungsphase bis Zug', 'Opening phase move window')} value={windowMoves} disabled={saving} onChange={event => void changeWindow(Number(event.target.value))}>
         {[8, 10, 12, 15, 20].map(value => <option key={value} value={value}>{value}</option>)}
       </select></label></div>
-    <AnalysisList title="Aufbauten und Varianten" count={rows.length} noun="Aufbauten">
-    <p className="opening-phase-note">Das Zugfenster ist eine praktische Grenze. Das Verlassen des Eröffnungsbuchs allein ist kein Fehler. Fehlerquote umfasst Ungenauigkeiten, gröbere Fehler, Patzer und verpasste Chancen; erzwungene Züge werden ausgelassen.</p>
+    <AnalysisList title={tr('Aufbauten und Varianten', 'Openings & Variations')} count={rows.length} noun={tr('Aufbauten', 'openings')}>
+    <p className="opening-phase-note">{tr('Das Zugfenster ist eine praktische Grenze. Das Verlassen des Eröffnungsbuchs allein ist kein Fehler. Fehlerquote umfasst Ungenauigkeiten, gröbere Fehler, Patzer und verpasste Chancen; erzwungene Züge werden ausgelassen.', 'Leaving book alone is not treated as an error. Error rate covers inaccuracies, mistakes, blunders, and missed wins while skipping forced moves.')}</p>
     <div className="opening-phase-controls">
-      <input aria-label="Eröffnungsaufbau suchen" placeholder="Aufbau oder Variante suchen" value={query} onChange={event => setQuery(event.target.value)} />
-      <select aria-label="Spielseite filtern" value={color} onChange={event => setColor(event.target.value)}><option value="all">Beide Spielseiten</option><option value="w">Mit Weiß</option><option value="b">Mit Schwarz</option></select>
-      <select aria-label="Eröffnungsstatistik sortieren" value={order} onChange={event => setOrder(event.target.value)}><option value="frequent">Häufigste zuerst</option><option value="errors">Fehlerquote · ab 5 Partien</option></select>
+      <input aria-label={tr('Eröffnungsaufbau suchen', 'Search opening')} placeholder={tr('Aufbau oder Variante suchen', 'Search opening or variation')} value={query} onChange={event => setQuery(event.target.value)} />
+      <select aria-label={tr('Spielseite filtern', 'Filter side')} value={color} onChange={event => setColor(event.target.value)}><option value="all">{tr('Beide Spielseiten', 'Both colors')}</option><option value="w">{tr('Mit Weiß', 'As White')}</option><option value="b">{tr('Mit Schwarz', 'As Black')}</option></select>
+      <select aria-label={tr('Eröffnungsstatistik sortieren', 'Sort opening stats')} value={order} onChange={event => setOrder(event.target.value)}><option value="frequent">{tr('Häufigste zuerst', 'Most frequent first')}</option><option value="errors">{tr('Fehlerquote · ab 5 Partien', 'Error rate · 5+ games')}</option></select>
     </div>
     {error && <p role="alert">{error}</p>}
-    {!visible.length ? <p className="opening-phase-note">Keine passenden eigenen Eröffnungsdaten. Benötigt werden vollständig analysierte Standardpartien aus der Grundstellung.</p> : <div className="opening-phase-table-wrap"><table>
-      <thead><tr><th>Aufbau / Variante</th><th>Du spielst</th><th>Partien</th><th>Mit Eröffnungsfehlern</th><th>Eröffnungsgenauigkeit</th><th>Gezielt üben</th></tr></thead>
+    {!visible.length ? <p className="opening-phase-note">{tr('Keine passenden eigenen Eröffnungsdaten. Benötigt werden vollständig analysierte Standardpartien aus der Grundstellung.', 'No matching opening data yet. Requires completely analyzed standard games from the starting position.')}</p> : <div className="opening-phase-table-wrap"><table>
+      <thead><tr><th>{tr('Aufbau / Variante', 'Opening / Variation')}</th><th>{tr('Du spielst', 'Color')}</th><th>{tr('Partien', 'Games')}</th><th>{tr('Mit Eröffnungsfehlern', 'Games with Errors')}</th><th>{tr('Eröffnungsgenauigkeit', 'Opening Accuracy')}</th><th>{tr('Gezielt üben', 'Practice')}</th></tr></thead>
       <tbody>{visible.map(row => <tr key={row.id} data-opening-focus={row.id}>
         <td><strong>{row.name}</strong><small>{row.positionLabel}</small>
-          <small className="opening-phase-confidence">{row.games === 1 ? 'Einzelbeobachtung' : row.games < 5 ? 'Wenige Partien · noch keine gesicherte Schwachstelle' : `Basis: ${row.games} Partien`}</small>
-          {!!row.examples.length && <details><summary>Beispielzüge ansehen</summary>{row.examples.map(example => <button className="opening-phase-example" key={`${example.gameId}:${example.ply}`} onClick={() => onOpenGameAt(example.gameId, example.ply - 1)}>{example.moveNumber}. {example.san} · Stellung davor öffnen</button>)}</details>}
+          <small className="opening-phase-confidence">{row.games === 1 ? tr('Einzelbeobachtung', 'Single game') : row.games < 5 ? tr('Wenige Partien · noch keine gesicherte Schwachstelle', 'Small sample · not enough games yet') : `${tr('Basis:', 'Sample:')} ${row.games} ${tr('Partien', 'games')}`}</small>
+          {!!row.examples.length && <details><summary>{tr('Beispielzüge ansehen', 'View sample moves')}</summary>{row.examples.map(example => <button className="opening-phase-example" key={`${example.gameId}:${example.ply}`} onClick={() => onOpenGameAt(example.gameId, example.ply - 1)}>{example.moveNumber}. {example.san} · {tr('Stellung davor öffnen', 'Open position')}</button>)}</details>}
         </td>
-        <td>{row.color === 'w' ? 'Weiß' : 'Schwarz'}</td><td>{row.games}</td>
-        <td title={`${row.inaccuracies} Ungenauigkeiten · ${row.mistakes} gröbere Fehler · ${row.blunders} Patzer · ${row.misses} verpasste Chancen`}><strong>{row.gamesWithErrors}/{row.games} · {Math.round(row.gamesWithErrors / row.games * 100)} %</strong><small>{row.errors} Fehler im Zugfenster</small></td>
-        <td>{row.avgAccuracy === null ? '—' : `${row.avgAccuracy} %`}<small>{row.decisions} eigene Entscheidungen</small></td>
-        <td><div className="opening-phase-actions"><button className="btn-secondary" disabled={!row.errors} onClick={() => onErrors(row, windowMoves)}>Eröffnungsfehler ansehen</button><button className="btn-primary" onClick={() => onResponses(row)}>Antworten trainieren</button></div></td>
+        <td>{row.color === 'w' ? tr('Weiß', 'White') : tr('Schwarz', 'Black')}</td><td>{row.games}</td>
+        <td title={`${row.inaccuracies} / ${row.mistakes} / ${row.blunders} / ${row.misses}`}><strong>{row.gamesWithErrors}/{row.games} · {Math.round(row.gamesWithErrors / row.games * 100)} %</strong><small>{row.errors} {tr('Fehler im Zugfenster', 'errors in window')}</small></td>
+        <td>{row.avgAccuracy === null ? '—' : `${row.avgAccuracy} %`}<small>{row.decisions} {tr('eigene Entscheidungen', 'player decisions')}</small></td>
+        <td><div className="opening-phase-actions"><button className="btn-secondary" disabled={!row.errors} onClick={() => onErrors(row, windowMoves)}>{tr('Eröffnungsfehler ansehen', 'Review opening errors')}</button><button className="btn-primary" onClick={() => onResponses(row)}>{tr('Antworten trainieren', 'Train responses')}</button></div></td>
       </tr>)}</tbody>
     </table></div>}
     </AnalysisList>

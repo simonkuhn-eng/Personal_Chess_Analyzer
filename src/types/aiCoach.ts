@@ -36,6 +36,7 @@ export interface AiCoachExplainRequest {
   question?: string;
   conversationId?: string;
   isPositionOnly?: boolean;
+  language?: 'de' | 'en';
 }
 
 export interface AiCoachToolLogEntry {

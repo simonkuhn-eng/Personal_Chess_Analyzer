@@ -438,6 +438,8 @@ export interface ArchiveItem extends GameMetadata {
 }
 
 /** Wiederholungsabstände (Phase 6): Preset oder explizite Intervallliste in Tagen. */
+export type AppLanguage = 'de' | 'en';
+
 export interface ReviewScheduleConfig {
   mode: 'preset' | 'custom';
   preset: 'frequent' | 'normal' | 'relaxed';
@@ -473,6 +475,7 @@ export interface AppSettings {
   /** Version des Settings-Schemas; Normalisierung füllt fehlende/ungültige Felder. */
   settingsVersion: number;
   theme: 'chesscom-green' | 'chesscom-dark' | 'glass';
+  language: AppLanguage;
 }
 
 /** Zentrale Defaults — electron/main.ts und Renderer nutzen dieselbe Quelle. */
@@ -496,6 +499,7 @@ export const APP_SETTINGS_DEFAULTS: AppSettings = {
   trainingSchedule: { mode: 'preset', preset: 'normal' },
   settingsVersion: 1,
   theme: 'chesscom-green',
+  language: 'de',
 };
 
 const TRAINING_PRESETS = ['frequent', 'normal', 'relaxed'] as const;
@@ -557,5 +561,6 @@ export function normalizeAppSettings(parsed: unknown, stockfishPathFallback?: st
     settingsVersion: 1,
     theme:
       p.theme === 'chesscom-dark' || p.theme === 'glass' ? p.theme : APP_SETTINGS_DEFAULTS.theme,
+    language: p.language === 'en' ? 'en' : 'de',
   };
 }

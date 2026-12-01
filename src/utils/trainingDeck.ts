@@ -1,6 +1,6 @@
 import { Chess, type Move, type Square } from 'chess.js';
 import { readLearningItem, writeLearningItem } from './learningStorage';
-import type { EngineEvalResult, GameAnalysis, MissedIdea, MoveAnalysis, OpeningFocus } from '../types/chess';
+import type { AppLanguage, EngineEvalResult, GameAnalysis, MissedIdea, MoveAnalysis, OpeningFocus } from '../types/chess';
 import { matchesOpeningFocus, normalizeOpeningWindow } from './openingPhase';
 import { findEvidencedLostPiece, isEndgamePosition, moveIdea, resolvePlayerColor } from './moveInsights';
 import { profileNamespace } from './profile';
@@ -93,15 +93,31 @@ const PIECE_ACCUSATIVE_DE: Record<string, string> = {
   k: 'den König',
 };
 
+const PIECE_NAME_EN: Record<string, string> = {
+  p: 'a pawn',
+  n: 'a knight',
+  b: 'a bishop',
+  r: 'a rook',
+  q: 'your queen',
+  k: 'your king',
+};
+
 const PHASE_NAMES: Record<TrainingPhase, string> = {
   opening: 'Eröffnung',
   middlegame: 'Mittelspiel',
   endgame: 'Endspiel',
 };
 
+const PHASE_NAMES_EN: Record<TrainingPhase, string> = {
+  opening: 'Opening',
+  middlegame: 'Middlegame',
+  endgame: 'Endgame',
+};
+
 const REASON_MOTIF_PRIORITY = ['T22', 'T04', 'T07', 'T05', 'T09', 'T14', 'T16', 'T08', 'T15', 'T13', 'T23', 'T02', 'T03', 'T01'];
 
-const briefingCache = new WeakMap<GameAnalysis, Map<number, TrainingCardBriefing>>();
+const briefingCacheDe = new WeakMap<GameAnalysis, Map<number, TrainingCardBriefing>>();
+const briefingCacheEn = new WeakMap<GameAnalysis, Map<number, TrainingCardBriefing>>();
 
 function isTrainingQuality(quality: unknown): quality is TrainingQuality {
   return TRAINING_QUALITY_OPTIONS.some(option => option.quality === quality);
@@ -234,7 +250,8 @@ function legalSequence(fen: string, rawLine: readonly string[], maxPlies = 6): s
   return result;
 }
 
-function computeTrainingCardBriefing(card: TrainingCard): TrainingCardBriefing {
+function computeTrainingCardBriefing(card: TrainingCard, lang: AppLanguage = 'de'): TrainingCardBriefing {
+  const isEn = lang === 'en';
   const { game, move } = card;
   const moveIndex = game.moves.findIndex(item => item.ply === move.ply);
   const prevRaw = moveIndex > 0 ? game.moves[moveIndex - 1] : undefined;
@@ -267,7 +284,7 @@ function computeTrainingCardBriefing(card: TrainingCard): TrainingCardBriefing {
     : move.moveNumber <= 12
       ? 'opening'
       : 'middlegame';
-  const phaseLabel = PHASE_NAMES[phase];
+  const phaseLabel = isEn ? PHASE_NAMES_EN[phase] : PHASE_NAMES[phase];
 
   const ownMateBefore = hasOwnMate(move.evalBefore, move.color);
   const beforeWin = getPlayerWinChance(move.evalBefore, move.color);
@@ -277,22 +294,22 @@ function computeTrainingCardBriefing(card: TrainingCard): TrainingCardBriefing {
   let stanceLabel: string;
   let stanceTone: TrainingCardBriefing['stanceTone'];
   if (ownMateBefore) {
-    stanceLabel = 'Gewinnstellung';
+    stanceLabel = isEn ? 'Winning Position' : 'Gewinnstellung';
     stanceTone = 'winning';
   } else if (beforeWin >= 72) {
-    stanceLabel = 'Du stehst auf Gewinn';
+    stanceLabel = isEn ? 'Winning Edge' : 'Du stehst auf Gewinn';
     stanceTone = 'winning';
   } else if (beforeWin >= 58) {
-    stanceLabel = 'Leichter Vorteil';
+    stanceLabel = isEn ? 'Slight Advantage' : 'Leichter Vorteil';
     stanceTone = 'winning';
   } else if (beforeWin >= 42) {
-    stanceLabel = 'Ausgeglichen';
+    stanceLabel = isEn ? 'Equal' : 'Ausgeglichen';
     stanceTone = 'even';
   } else if (beforeWin >= 25) {
-    stanceLabel = 'Unter Druck';
+    stanceLabel = isEn ? 'Under Pressure' : 'Unter Druck';
     stanceTone = 'pressure';
   } else {
-    stanceLabel = 'Schwierige Verteidigung';
+    stanceLabel = isEn ? 'Tough Defense' : 'Schwierige Verteidigung';
     stanceTone = 'pressure';
   }
 
@@ -323,13 +340,20 @@ function computeTrainingCardBriefing(card: TrainingCard): TrainingCardBriefing {
 
   if (move.missedOpportunity?.kind === 'mate' || ownMateBefore || idea?.idea === 'mate') {
     mission = 'mate';
-    missionBadge = 'Mattchance';
+    missionBadge = isEn ? 'Mate Chance' : 'Mattchance';
     const mateDist = move.evalBefore.mate ? Math.abs(move.evalBefore.mate) : 0;
-    prompt = mateDist > 0 && mateDist <= 5 ? `Matt in ${mateDist} finden` : 'Mattfolge finden';
+    prompt =
+      mateDist > 0 && mateDist <= 5
+        ? isEn
+          ? `Find mate in ${mateDist}`
+          : `Matt in ${mateDist} finden`
+        : isEn
+          ? 'Find the mating sequence'
+          : 'Mattfolge finden';
   } else if (move.missedOpportunity?.kind === 'material') {
     mission = 'tactic';
-    missionBadge = 'Materialgewinn';
-    prompt = 'Materialgewinn finden';
+    missionBadge = isEn ? 'Win Material' : 'Materialgewinn';
+    prompt = isEn ? 'Find the material-winning move' : 'Materialgewinn finden';
   } else if (
     enemyMateAfterPlayed ||
     lostPieceAfterPlayed !== null ||
@@ -338,67 +362,106 @@ function computeTrainingCardBriefing(card: TrainingCard): TrainingCardBriefing {
     (beforeCp < 250 && threatsBefore.length > 0 && move.winChanceDrop >= 15)
   ) {
     mission = 'defense';
-    missionBadge = 'Abwehr';
-    if (enemyMateAfterPlayed) prompt = 'Mattdrohung abwehren';
-    else if (inCheckBefore) prompt = 'Schach sauber abwehren';
-    else if (lostPieceAfterPlayed) prompt = 'Drohung abwehren & Material sichern';
-    else prompt = 'Gegnerische Drohung abwehren';
+    missionBadge = isEn ? 'Defense' : 'Abwehr';
+    if (enemyMateAfterPlayed) prompt = isEn ? 'Parry the mating threat' : 'Mattdrohung abwehren';
+    else if (inCheckBefore) prompt = isEn ? 'Handle the check cleanly' : 'Schach sauber abwehren';
+    else if (lostPieceAfterPlayed) prompt = isEn ? 'Defend threat & keep material' : 'Drohung abwehren & Material sichern';
+    else prompt = isEn ? 'Defend opponent threat' : 'Gegnerische Drohung abwehren';
   } else if (idea?.idea === 'fork' || idea?.idea === 'capture' || idea?.idea === 'check') {
     mission = 'tactic';
     if (idea.idea === 'fork') {
-      missionBadge = 'Doppelangriff';
-      prompt = 'Taktische Chance nutzen';
+      missionBadge = isEn ? 'Double Attack' : 'Doppelangriff';
+      prompt = isEn ? 'Seize the tactical chance' : 'Taktische Chance nutzen';
     } else if (idea.idea === 'capture') {
-      missionBadge = 'Schlagzug';
-      prompt = 'Starken Schlagzug finden';
+      missionBadge = isEn ? 'Capture' : 'Schlagzug';
+      prompt = isEn ? 'Find the strong capture' : 'Starken Schlagzug finden';
     } else {
-      missionBadge = 'Taktik';
-      prompt = 'Aktives Schach finden';
+      missionBadge = isEn ? 'Tactics' : 'Taktik';
+      prompt = isEn ? 'Find the active check' : 'Aktives Schach finden';
     }
   } else {
     mission = 'positional';
-    missionBadge = 'Plan & Stellung';
-    prompt = beforeWin >= 62 ? 'Vorteil sauber ausbauen' : beforeWin <= 38 ? 'Stellung zäh verteidigen' : 'Sauberen Plan finden';
+    missionBadge = isEn ? 'Plan & Position' : 'Plan & Stellung';
+    prompt =
+      beforeWin >= 62
+        ? isEn
+          ? 'Press your advantage cleanly'
+          : 'Vorteil sauber ausbauen'
+        : beforeWin <= 38
+          ? isEn
+            ? 'Hold the position solidly'
+            : 'Stellung zäh verteidigen'
+          : isEn
+            ? 'Find the strongest plan'
+            : 'Sauberen Plan finden';
   }
 
   let conceptHint: string;
   if (bestSan.startsWith('O-O')) {
-    conceptHint = 'Denke zuerst an deine Königssicherheit und bringe den König in Sicherheit.';
+    conceptHint = isEn
+      ? 'Put king safety first and get your king out of the center.'
+      : 'Denke zuerst an deine Königssicherheit und bringe den König in Sicherheit.';
   } else if (mission === 'mate') {
     conceptHint =
       bestMoveObj && (bestMoveObj.san.includes('+') || bestMoveObj.san.includes('#'))
-        ? 'Der gegnerische König steht sehr eng — suche ein konkretes Schach, das ein erzwungenes Matt einleitet.'
-        : 'Schneide dem feindlichen König zuerst die Fluchtfelder ab und ziehe eine weitere Angriffsfigur heran.';
+        ? isEn
+          ? 'The enemy king is boxed in — look for a forcing check that starts a mating attack.'
+          : 'Der gegnerische König steht sehr eng — suche ein konkretes Schach, das ein erzwungenes Matt einleitet.'
+        : isEn
+          ? 'Take away the enemy king’s escape squares first and bring another attacker in.'
+          : 'Schneide dem feindlichen König zuerst die Fluchtfelder ab und ziehe eine weitere Angriffsfigur heran.';
   } else if (mission === 'defense') {
     if (enemyMateAfterPlayed) {
-      conceptHint = 'Dein König ist akut gefährdet! Prüfe zuerst gegnerische Mattdrohungen und decke die kritischen Felder.';
+      conceptHint = isEn
+        ? 'Your king is in immediate danger! Check opponent mating threats first and cover the key squares.'
+        : 'Dein König ist akut gefährdet! Prüfe zuerst gegnerische Mattdrohungen und decke die kritischen Felder.';
     } else if (lostPieceAfterPlayed) {
-      conceptHint = `Vorsicht: Bei einer Ungenauigkeit drohst du ${PIECE_ACCUSATIVE_DE[lostPieceAfterPlayed] || 'einen Stein'} zu verlieren. Suche zuerst Schutz oder eine aktive Gegendrohung.`;
+      conceptHint = isEn
+        ? `Watch out: an inaccuracy loses ${PIECE_NAME_EN[lostPieceAfterPlayed] || 'material'}. Protect it or create an active counter-threat.`
+        : `Vorsicht: Bei einer Ungenauigkeit drohst du ${PIECE_ACCUSATIVE_DE[lostPieceAfterPlayed] || 'einen Stein'} zu verlieren. Suche zuerst Schutz oder eine aktive Gegendrohung.`;
     } else if (inCheckBefore) {
-      conceptHint = 'Du stehst im Schach — prüfe in Ruhe, ob Ausweichen, Dazwischenstellen oder Schlagen die Stellung zusammenhält.';
+      conceptHint = isEn
+        ? 'You are in check — carefully compare moving the king, blocking, or capturing.'
+        : 'Du stehst im Schach — prüfe in Ruhe, ob Ausweichen, Dazwischenstellen oder Schlagen die Stellung zusammenhält.';
     } else {
-      conceptHint = 'Der Gegner hat eine konkrete Drohung vorbereitet. Finde den Zug, der das bedrohte Feld oder die schwache Figur absichert.';
+      conceptHint = isEn
+        ? 'Your opponent prepared a concrete threat. Find the move that covers the target square or weak piece.'
+        : 'Der Gegner hat eine konkrete Drohung vorbereitet. Finde den Zug, der das bedrohte Feld oder die schwache Figur absichert.';
     }
   } else if (mission === 'tactic') {
     if (idea?.idea === 'fork') {
-      conceptHint = 'Suche nach einem Doppelangriff oder einer Gabel — mehrere gegnerische Ziele stehen ungünstig.';
+      conceptHint = isEn
+        ? 'Look for a double attack or fork — multiple enemy targets are poorly placed.'
+        : 'Suche nach einem Doppelangriff oder einer Gabel — mehrere gegnerische Ziele stehen ungünstig.';
     } else if (move.missedOpportunity?.kind === 'material' || idea?.idea === 'capture') {
-      conceptHint = 'Es hängt Material oder eine taktische Abwicklung gewinnt einen Stein. Prüfe Schlagzüge und ungedeckte gegnerische Figuren.';
+      conceptHint = isEn
+        ? 'Material is hanging or a tactical sequence wins a piece. Check captures and undefended pieces.'
+        : 'Es hängt Material oder eine taktische Abwicklung gewinnt einen Stein. Prüfe Schlagzüge und ungedeckte gegnerische Figuren.';
     } else if (idea?.idea === 'check') {
-      conceptHint = 'Ein Zwischenschach oder aktives Schach ändert die Initiative zu deinen Gunsten.';
+      conceptHint = isEn
+        ? 'An intermediate or active check shifts the initiative in your favor.'
+        : 'Ein Zwischenschach oder aktives Schach ändert die Initiative zu deinen Gunsten.';
     } else {
-      conceptHint = 'Achte auf ungedeckte Figuren, Fesselungen oder taktische Schwachpunkte im gegnerischen Lager.';
+      conceptHint = isEn
+        ? 'Look for undefended pieces, pins, or tactical weaknesses in your opponent’s camp.'
+        : 'Achte auf ungedeckte Figuren, Fesselungen oder taktische Schwachpunkte im gegnerischen Lager.';
     }
   } else if (bestMoveObj?.captured) {
-    conceptHint = 'Ein gezielter Abtausch verbessert deine Struktur oder nimmt dem Gegner aktives Gegenspiel.';
+    conceptHint = isEn
+      ? 'A targeted trade improves your pawn structure or shuts down your opponent’s counterplay.'
+      : 'Ein gezielter Abtausch verbessert deine Struktur oder nimmt dem Gegner aktives Gegenspiel.';
   } else if (bestMoveObj?.piece === 'p') {
-    conceptHint = 'Die Bauernstruktur gibt hier den Ton an — prüfe einen Bauernhebel, Raumgewinn oder die Kontrolle über wichtige Felder.';
+    conceptHint = isEn
+      ? 'Pawn structure matters most here — look for a pawn break, space gain, or key square control.'
+      : 'Die Bauernstruktur gibt hier den Ton an — prüfe einen Bauernhebel, Raumgewinn oder die Kontrolle über wichtige Felder.';
   } else {
-    conceptHint = 'Keine reine Taktik nötig: Verbessere deine am wenigsten aktive Figur oder koordiniere deine Figuren besser.';
+    conceptHint = isEn
+      ? 'No flashy tactic needed: improve your worst piece or coordinate your forces better.'
+      : 'Keine reine Taktik nötig: Verbessere deine am wenigsten aktive Figur oder koordiniere deine Figuren besser.';
   }
 
-  let postMoveSummary = reviewExplanation(move);
-  if (!postMoveSummary && bestLineUci.length > 0) {
+  let postMoveSummary = isEn ? null : reviewExplanation(move);
+  if (!isEn && !postMoveSummary && bestLineUci.length > 0) {
     try {
       const reasons = tacticalReasons(
         move.fenBefore,
@@ -417,7 +480,9 @@ function computeTrainingCardBriefing(card: TrainingCard): TrainingCardBriefing {
     }
   }
   if (!postMoveSummary) {
-    postMoveSummary = `Bestzug ${bestSan} hält ${formatEval(move.evalBefore.scoreCp, move.evalBefore.mate)} (nach ${playedSan}: ${formatEval(move.evalAfter.scoreCp, move.evalAfter.mate)}).`;
+    postMoveSummary = isEn
+      ? `Best move ${bestSan} evaluates at ${formatEval(move.evalBefore.scoreCp, move.evalBefore.mate)} (after ${playedSan}: ${formatEval(move.evalAfter.scoreCp, move.evalAfter.mate)}).`
+      : `Bestzug ${bestSan} hält ${formatEval(move.evalBefore.scoreCp, move.evalBefore.mate)} (nach ${playedSan}: ${formatEval(move.evalAfter.scoreCp, move.evalAfter.mate)}).`;
   }
 
   const category = moveCategory(move);
@@ -463,7 +528,8 @@ function computeTrainingCardBriefing(card: TrainingCard): TrainingCardBriefing {
   };
 }
 
-export function describeTrainingCard(card: TrainingCard): TrainingCardBriefing {
+export function describeTrainingCard(card: TrainingCard, lang: AppLanguage = 'de'): TrainingCardBriefing {
+  const briefingCache = lang === 'en' ? briefingCacheEn : briefingCacheDe;
   let byPly = briefingCache.get(card.game);
   if (!byPly) {
     byPly = new Map<number, TrainingCardBriefing>();
@@ -471,7 +537,7 @@ export function describeTrainingCard(card: TrainingCard): TrainingCardBriefing {
   }
   const cached = byPly.get(card.move.ply);
   if (cached) return cached;
-  const computed = computeTrainingCardBriefing(card);
+  const computed = computeTrainingCardBriefing(card, lang);
   byPly.set(card.move.ply, computed);
   return computed;
 }

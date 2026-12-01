@@ -11,6 +11,7 @@ import { sounds } from '../utils/sound';
 import { judgeTargetDepth, judgeTrainingAttempt, TrainingJudgement } from '../utils/trainingJudge';
 import { ReviewOutcome, ReviewStore, applyReview, formatDueIn, loadReviews, saveReviews } from '../utils/reviews';
 import { CheckCircle2, AlertCircle, Eye, ArrowRight, X, Lightbulb, Waypoints } from 'lucide-react';
+import { turnToMoveLabel, useI18n } from '../utils/i18n';
 
 interface TrainingModalProps {
   game: GameAnalysis;
@@ -19,6 +20,7 @@ interface TrainingModalProps {
 }
 
 export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer, onClose }) => {
+  const { tr } = useI18n();
   // Nur Fehler/Patzer des konfigurierten Spielers trainieren (T13: EXAKTER
   // Namensvergleich — includes() fand fremde Spieler mit Namenspräfix wie
   // "audit-user" vs "audit-user-other"; bei unbekannter Farbe wird NICHT
@@ -131,12 +133,12 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
     return (
       <div className="modal-backdrop">
         <div className="modal-content" style={{ textAlign: 'center' }}>
-          <h2 className="modal-title">Keine Fehler gefunden!</h2>
+          <h2 className="modal-title">{tr('Keine Fehler gefunden!', 'No mistakes found!')}</h2>
           <p style={{ color: '#a8a6a0', margin: '16px 0' }}>
-            In dieser Partie wurden keine groben Fehler oder Patzer festgestellt. Hervorragende Leistung!
+            {tr('In dieser Partie wurden keine groben Fehler oder Patzer festgestellt. Hervorragende Leistung!', 'No mistakes or blunders were detected in this game. Great performance!')}
           </p>
           <button className="btn-primary" onClick={onClose} style={{ margin: '0 auto' }}>
-            Zurück zur Analyse
+            {tr('Zurück zur Analyse', 'Back to Analysis')}
           </button>
         </div>
       </div>
@@ -317,20 +319,20 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
         <div className="training-titlebar">
           <div className="training-titlebar-main">
             <h2 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span>Fehler trainieren</span>
+              <span>{tr('Fehler trainieren', 'Train Mistakes')}</span>
               <span className="brand-badge">
                 {currentIndex + 1}/{mistakePuzzles.length}
               </span>
             </h2>
             <div className="training-turn">
-              <span>Zug {currentPuzzle.moveNumber}</span>
+              <span>{tr('Zug', 'Move')} {currentPuzzle.moveNumber}</span>
               <span className={`turn-indicator-pill is-compact ${currentPuzzle.color === 'w' ? 'is-white' : 'is-black'}`}>
                 <i className="turn-indicator-swatch" aria-hidden="true" />
-                {currentPuzzle.color === 'w' ? 'Weiß am Zug' : 'Schwarz am Zug'}
+                {turnToMoveLabel(currentPuzzle.color)}
               </span>
             </div>
           </div>
-          <button className="btn-icon" onClick={onClose} title="Schließen">
+          <button className="btn-icon" onClick={onClose} title={tr('Schließen', 'Close')}>
             <X size={18} />
           </button>
         </div>
@@ -338,7 +340,7 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
         <div
           className="training-deck-progress-track"
           role="progressbar"
-          aria-label="Trainingsfortschritt"
+          aria-label={tr('Trainingsfortschritt', 'Training progress')}
           aria-valuenow={modalDone}
           aria-valuemin={0}
           aria-valuemax={mistakePuzzles.length}
@@ -348,11 +350,15 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
 
         <div className="training-prompt">
           <div className="training-prompt-title">
-            Gespielt: <strong>{playedMoveSan}</strong>
+            {tr('Gespielt:', 'Played:')} <strong>{playedMoveSan}</strong>
             <span className={`training-quality ${moveCategory(currentPuzzle)}`}>
-              {moveCategory(currentPuzzle) === 'miss' ? 'Verpasste Chance' : moveCategory(currentPuzzle) === 'blunder' ? 'Patzer' : 'Fehler'}
+              {moveCategory(currentPuzzle) === 'miss'
+                ? tr('Verpasste Chance', 'Missed Win')
+                : moveCategory(currentPuzzle) === 'blunder'
+                  ? tr('Patzer', 'Blunder')
+                  : tr('Fehler', 'Mistake')}
             </span>
-            <span className="training-prompt-sub">• Finde den besten Zug</span>
+            <span className="training-prompt-sub">• {tr('Finde den besten Zug', 'Find the best move')}</span>
           </div>
         </div>
 
@@ -376,11 +382,11 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
           <div className="training-help-actions">
             <button className="btn-secondary" onClick={handleHint} disabled={hintVisible || Boolean(userSuccess)}>
               <Lightbulb size={15} />
-              <span>{hintVisible ? `Beste Figur: ${bestMoveFrom}` : 'Hinweis'}</span>
+              <span>{hintVisible ? `${tr('Beste Figur', 'Best piece')}: ${bestMoveFrom}` : tr('Hinweis', 'Hint')}</span>
             </button>
             <button className="btn-secondary" onClick={() => setPlayedArrowVisible((visible) => !visible)}>
               <Waypoints size={15} />
-              <span>{playedArrowVisible ? 'Fehlerpfeil aus' : 'Fehlerzug zeigen'}</span>
+              <span>{playedArrowVisible ? tr('Fehlerpfeil aus', 'Hide played move') : tr('Fehlerzug zeigen', 'Show played move')}</span>
             </button>
           </div>
 
@@ -388,8 +394,10 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
             <div className="training-feedback success">
               <CheckCircle2 size={18} />
               <span>
-                {acceptedReason ? `Richtig! ${acceptedReason}` : 'Perfekt gelöst!'}
-                {storageProblem ? ' Lernstand noch nicht gespeichert.' : ` Nächste Wiederholung: ${formatDueIn(store.reviews[`${game.id}:${currentPuzzle.ply}`])}`}
+                {acceptedReason ? tr(`Richtig! ${acceptedReason}`, `Correct! ${acceptedReason}`) : tr('Perfekt gelöst!', 'Solved!')}
+                {storageProblem
+                  ? tr(' Lernstand noch nicht gespeichert.', ' Progress not yet saved.')
+                  : ` ${tr('Nächste Wiederholung:', 'Next review:')} ${formatDueIn(store.reviews[`${game.id}:${currentPuzzle.ply}`])}`}
               </span>
             </div>
           )}
@@ -397,7 +405,7 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
           {userSuccess === false && (
             <div className="training-feedback error">
               <AlertCircle size={18} />
-              <span>{acceptedReason || 'Nicht optimal. Nutze den Hinweis oder zeige die Lösung.'}</span>
+              <span>{acceptedReason || tr('Nicht optimal. Nutze den Hinweis oder zeige die Lösung.', 'Not optimal. Use the hint or reveal the solution.')}</span>
             </div>
           )}
 
@@ -414,12 +422,12 @@ export const TrainingModal: React.FC<TrainingModalProps> = ({ game, targetPlayer
               {!userSuccess && (
                 <button className="btn-secondary" onClick={handleRevealSolution} style={{ flex: 1 }}>
                   <Eye size={16} />
-                  Lösung zeigen
+                  {tr('Lösung zeigen', 'Show Solution')}
                 </button>
               )}
 
               <button className="btn-primary" onClick={handleNextPuzzle} style={{ flex: 1 }}>
-                <span>{currentIndex < mistakePuzzles.length - 1 ? 'Nächster Fehler' : 'Training abschließen'}</span>
+                <span>{currentIndex < mistakePuzzles.length - 1 ? tr('Nächster Fehler', 'Next Mistake') : tr('Training abschließen', 'Finish Training')}</span>
                 <ArrowRight size={16} />
               </button>
             </div>

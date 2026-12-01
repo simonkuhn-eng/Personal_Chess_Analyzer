@@ -1,119 +1,130 @@
-<p align="center">
-  <img src="public/app-icon.png" alt="Personal Chess Analyzer Icon" width="84" height="84" />
-</p>
+# Personal Chess Analyzer
 
-<h1 align="center">Personal Chess Analyzer</h1>
+[![CI](https://github.com/simonkuhn-eng/Personal_Chess_Analyzer/actions/workflows/ci.yml/badge.svg)](https://github.com/simonkuhn-eng/Personal_Chess_Analyzer/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178C6)
+![Electron](https://img.shields.io/badge/Electron-Desktop-47848F)
+![Android](https://img.shields.io/badge/Android-Capacitor-3DDC84)
 
-<p align="center">
-  Lokale Desktop- und Android-App zur Analyse eigener Schachpartien mit Stockfish, Spaced-Repetition-Fehlerkarten, Eröffnungstraining und optionaler KI-Zugerklärung.
-</p>
+A local-first chess analysis, diagnostics, and spaced-repetition training app for Windows desktop and Android. Instead of just dumping engine centipawn numbers onto a board, it breaks down *why* a move went wrong, turns your own recurring mistakes into interactive board drills, and includes an optional Desktop AI Coach backed by real Stockfish tool calls.
 
 ---
 
 ## Screenshots
 
-| Partie Review & Top-Varianten | KI-Zugerklärung (Desktop) |
-| :---: | :---: |
-| ![Partie Review](docs/screenshots/partie-review.png) | ![KI-Zugerklärung](docs/screenshots/ki-erklaerung.png) |
+### Game Review & Move Explorer
+Full move-by-move win-chance graph, top 3 Stockfish continuations, best-move/threat arrows, opening-book separation, and inline variation exploration.
 
-| Fehlerkarten (Spaced Repetition) | Fehler-Diagnostik & Muster |
-| :---: | :---: |
-| ![Fehlerkarten](docs/screenshots/fehlerkarten.png) | ![Fehler-Diagnostik](docs/screenshots/diagnostik.png) |
+![Game Review](docs/screenshots/game-review.png)
 
----
+### Desktop AI Move Coach (Stockfish MCP Tool Calling & Interactive Board Preview)
+Explains mistakes in plain coaching principles ("rules of thumb") rather than 20-ply computer lines. Supports follow-up questions in context, optional Stockfish variation checks via an embedded MCP server (`compare_moves`, `evaluate_position`, `inspect_position`), and interactive move links—hover over any move mentioned in the explanation (e.g., `11... Nxb4!` or `Bxg3`) to animate it live on the board with a preview arrow, or click to pin it.
 
-## Funktionen im Überblick
+![AI Move Coach](docs/screenshots/ai-coach.png)
 
-- **Partieanalyse mit Stockfish**
-  - Multi-PV-Top-3-Varianten, Live-Eval-Bar, Bewertungs-Verlaufsgrafik und Zugklassifizierung (*Brillant*, *Großartig*, *Bestzug*, *Ungenauigkeit*, *Fehler*, *Patzer*, *Verpasst*).
-  - Bestzug- und Bedrohungspfeile direkt auf dem Brett sowie interaktiver Varianten-Explorer für eigene Alternativen.
-  - Klare Anzeige, welche Seite am Zug ist, inklusive geschlagener Figuren und Materialbilanz.
+### Spaced-Repetition Mistake Cards
+Automatically extracts your inaccuracies, mistakes, blunders, and missed wins into interactive flashcards with tactical/positional mission tags, second-chance refutation arrows, and deterministic review intervals up to 30-day mastery.
 
-- **KI-Zugerklärung (optional, nur Desktop)**
-  - Dedizierte Erklärungsansicht über die lokale Antigravity CLI (`agy`) mit wählbarem Modell (**Gemini 4 Hydrogen High/Extra High** oder **Gemini 4 Neon**).
-  - Lokaler MCP-Server (`chess-engine`), über den die KI bei Bedarf gezielt Stellungsfakten (`inspect_position`), Varianten (`evaluate_position`) oder Kandidatenzüge (`compare_moves`) gegen die eigene Stockfish-Engine prüfen kann.
-  - Antworten sind praxisnah auf Hobbyspieler ausgerichtet (übertragbare Faustregeln statt endloser Computervarianten). Während man am Brett mit den Pfeiltasten vor- und zurückgeht, bleibt der KI-Chat erhalten.
+![Mistake Cards](docs/screenshots/mistake-cards.png)
 
-- **Fehlerkarten (Spaced Repetition)**
-  - Extrahiert eigene Ungenauigkeiten, Fehler und verpasste Chancen automatisch in ein Lern-Deck mit einstellbaren Wiederholungsabständen.
-  - Zeigt klare Einordnung (*Mattchance*, *Taktik*, *Abwehr*, *Stellung*) und Spielsituation vor der Zugabgabe.
-  - Nach einem falschen Zug läuft nichts automatisch weiter: Der gegnerische Konterzug wird per orangenem Pfeil visualisiert, sodass du in Ruhe vergleichen und manuell einen zweiten Versuch starten kannst.
+### Player Diagnostics & Performance Breakdown
+Tracks form curves, error density across 10-move windows, advantage conversion & defensive resilience rates, opponent rating buckets, missed tactical motifs, and opening-window accuracy.
 
-- **Eröffnungstrainer & Fehler-Diagnostik**
-  - Eröffnungsbuch-Abgleich, Antworttraining für häufig gespielte Eröffnungen und Auswertung typischer Fehler-Motive nach Partiephase, Zugzone und Bedenkzeit.
-
-- **Import, Backup & LAN-Sync**
-  - Import per PGN sowie direkter Abruf über die öffentlichen APIs von **Chess.com** und **Lichess**.
-  - Vollständiger JSON-Export und Wiederherstellung aller Partien, Einstellungen und Lernstände.
-  - Lokaler Netzwerk-Sync (WLAN oder USB/ADB) zwischen Desktop-App und Android-App – ohne Cloud-Konto.
+![Diagnostics](docs/screenshots/diagnostics.png)
 
 ---
 
-## Schnellstart (Desktop / Windows)
+## Key Engineering Highlights
 
-### Voraussetzungen
+- **Reliable Evaluation Pipeline (`src/utils/analysis.ts`, `electron/stockfish.ts`):** Separates UCI opening-book tagging (`openingAnnotation`) from actual move quality so bad moves in theory are still flagged, validates search bounds/depths (`evaluationReliability.ts`), and verifies brilliant sacrifices with targeted follow-up searches.
+- **Local MCP Server & Interactive Coaching UI (`electron/aiCoach.ts`, `electron/aiCoachMcp.ts`, `src/utils/coachMoveLinks.ts`):** Runs an authenticated loopback HTTP JSON-RPC MCP server alongside Stockfish so the coaching model can query candidate lines on demand while grounding explanations in computed structural chess facts (doubled/isolated pawns, pins, king safety). Mentioned moves (English or German SAN) are parsed against legal board positions so hovering animates the candidate move live on the board.
+- **Deterministic Spaced Repetition & Opening Trainer (`src/utils/reviews.ts`, `src/utils/trainingDeck.ts`, `src/utils/openingTraining.ts`):** Schedules cards based on unassisted solves vs. hint-assisted solves, detects checks/forks/missed wins, and offers an opening repertoire drill mode with live Stockfish sparring.
+- **Offline-First Storage & LAN / USB Sync (`electron/db.ts`, `electron/lanSync.ts`):** Persists games locally in SQLite with atomic writes and schema backups, plus direct local-network (HTTP) or USB (`adb reverse`) two-way syncing between Desktop and Android without any cloud account.
+- **Bilingual UI (`Deutsch` / `English`):** Instant live language switching in **Settings**.
 
-- **Node.js 20+** (getestet mit Node 24)
-- **Stockfish-Binary**: Für die Desktop-Analyse wird eine lokale Stockfish-Executable benötigt:
-  1. Stockfish unter [stockfishchess.org/download](https://stockfishchess.org/download/) herunterladen (z. B. *Windows x86-64 AVX2*).
-  2. Die Datei als `engine/stockfish.exe` im Projektordner ablegen (oder alternativ später in den App-Einstellungen auswählen).
+---
 
-### Installation & Start
+## Architecture
+
+```mermaid
+flowchart LR
+  UI["React 19 + TypeScript UI\n(Board, Review, Cards, Diagnostics, Openings)"]
+  EngineClient["WebAssembly Stockfish Worker\n(Browser / Android Fallback)"]
+  IPC["Electron Preload IPC Bridge"]
+  DB["SQLite Archive & Backups\n(electron/db.ts)"]
+  SF["Native Stockfish UCI Process\n(electron/stockfish.ts)"]
+  MCP["Loopback Stockfish MCP Server\n(electron/aiCoachMcp.ts)"]
+  Coach["AI Coach Runner (agy CLI)\n(electron/aiCoach.ts)"]
+  Sync["LAN & USB (ADB) Sync Server\n(electron/lanSync.ts)"]
+  Android["Capacitor Android App\n(Offline + LAN/USB Sync)"]
+
+  UI -->|Mobile / Web| EngineClient
+  UI -->|Desktop IPC| IPC
+  IPC --> DB
+  IPC --> SF
+  IPC --> Coach
+  IPC --> Sync
+  Coach <-->|HTTP JSON-RPC + Bearer Auth| MCP
+  MCP --> SF
+  Android <-->|Wi-Fi LAN or adb reverse| Sync
+```
+
+---
+
+## Quick Start (Development)
+
+### Prerequisites
+- **Node.js 20+** and **npm**
+- **Stockfish desktop binary (optional for dev tests, required for local desktop analysis):** Download Stockfish for your platform (see `engine/README.txt`) and place it at `engine/stockfish.exe` (or configure a custom binary path in **Settings**).
+
+### Install & Verify
 
 ```bash
 git clone https://github.com/simonkuhn-eng/Personal_Chess_Analyzer.git
 cd Personal_Chess_Analyzer
 npm install
-npm run dev
+
+# Run TypeScript checks, unit tests, AI coach tests, training deck tests, and production build
+npm run typecheck
+npm test
+npx tsx tests/aiCoach.mts
+npx tsx tests/trainingDeckUpgrade.mts
+npm run build
 ```
 
-### Eigenständiges Windows-Paket erstellen
+### Run Desktop App (Electron + Vite)
 
 ```bash
+npm run dev:electron
+```
+
+### Build Windows Portable Package / Android Web Assets
+
+```bash
+# Windows portable desktop bundle
 npm run package:win
+
+# Sync web bundle to Capacitor Android project
+npm run android:sync
 ```
 
-Das fertige portable Paket liegt anschließend unter `release/PersonalChessAnalyzer-win32-x64/PersonalChessAnalyzer.exe` (oder lässt sich direkt über `update.bat` / `Start_Chess_Analyzer.bat` aktualisieren und starten).
-
-### Optional: KI-Zugerklärung einrichten
-
-Alle Analyse-, Trainings- und Sync-Funktionen laufen komplett lokal ohne KI-Konto. Wer zusätzlich den Button **`Zug erklären (KI)`** in der Desktop-Partieanalyse nutzen möchte:
-
-1. [Antigravity CLI (`agy`)](https://antigravity.google/docs/cli/reference) installieren und einmalig per `agy` im Terminal anmelden.
-2. Desktop-App starten – die Funktion wird im Bereich **Partie Review** automatisch aktiv, sobald `agy` verfügbar ist.
+> **Note on Desktop AI Move Coach:** The AI Coach panel is optional and available on Desktop when the `agy` CLI (`antigravity` / `agy`) is signed in on your machine. All core analysis, diagnostics, Chess.com/Lichess PGN imports, and training decks work completely offline without it.
 
 ---
 
-## Android-App
+## Privacy & Data Ownership
 
-Im Unterordner `android-app/` liegt eine eigenständige Android-Wrapper-App mit Offline-Engine (`public/stockfish.wasm` + TypeScript-Fallback), IndexedDB-Persistenz und LAN-/USB-Sync zur Desktop-Version.
-
-Alle Schritte für Web-Asset-Sync und APK-Build sind in [`android-app/README.md`](android-app/README.md) beschrieben.
-
----
-
-## Datenschutz & Lokal-First
-
-- Alle Partien, Analysen, Lernkarten und Einstellungen bleiben lokal auf deinem Gerät (`%APPDATA%/personal-chess-analyzer` unter Windows bzw. IndexedDB/LocalStorage unter Android).
-- Es gibt **keinen eigenen Server** und keine Telemetrie.
-- Netzwerkzugriffe erfolgen ausschließlich bei expliziten Nutzeraktionen:
-  - Abruf öffentlicher Partiedaten von `api.chess.com` oder `lichess.org` (beim Import),
-  - optional beim expliziten Auslösen der KI-Zugerklärung auf dem Desktop,
-  - im eigenen Heimnetz/per USB beim LAN-Sync zwischen Desktop und Android.
+- Games, review cards, settings, and API sync cursors are stored **exclusively on your device** (local SQLite database on desktop, local app storage on mobile).
+- Importing from Chess.com or Lichess only fetches public game archives for the username you enter—no account passwords or OAuth tokens are needed.
+- Backup exports generate portable JSON archives that can be inspected or restored anytime from **Settings → Data & Backup**.
 
 ---
 
-## Entwicklung & Tests
+## License & Third-Party Notices
 
-```bash
-npm run typecheck          # TypeScript-Prüfung (Frontend & Electron)
-npm test                   # Regression-, Highlight-, Produkt- & Persistenztests
-npx tsx tests/aiCoach.mts  # Unit-Tests für Stellungsfakten, MCP-Server & KI-Prompts
-npm run build              # Produktions-Build (Vite + Electron)
-```
+This project is released under the **MIT License** — see [LICENSE](LICENSE) for details.
 
----
-
-## Lizenz
-
-MIT – siehe [`package.json`](package.json).
+Third-party components bundled or used:
+- **Stockfish WebAssembly (`public/stockfish.js`):** Derived from [niklasf/stockfish.js](https://github.com/niklasf/stockfish.js) / Stockfish, licensed under **GNU GPLv3**.
+- **chess.js:** Licensed under **BSD-2-Clause**.
+- **Chess icons & UI icons:** `lucide-react` (ISC License).

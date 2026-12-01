@@ -35,6 +35,7 @@ import {
   type OpeningBranch,
   type OpeningRepertoire,
 } from '../utils/openingTraining';
+import { colorLabel, turnToMoveLabel, useI18n } from '../utils/i18n';
 
 const START_FEN = new Chess().fen();
 type Mode = 'lernen' | 'abfragen';
@@ -52,6 +53,7 @@ export const OpeningTrainerView: React.FC<OpeningTrainerProps> = (props) => (
 );
 
 const RepertoireView: React.FC<OpeningTrainerProps> = ({ targetPlayer, focus, depth = 14, onClearFocus }) => {
+  const { tr } = useI18n();
   const storageProblem = useStorageProblem();
   const [favorites, setFavorites] = useState(() => loadRepertoireFavorites(targetPlayer));
   const [activeId, setActiveId] = useState(() => (focus ? '' : loadRepertoireFavorites(targetPlayer)[0] || ''));
@@ -85,10 +87,10 @@ const RepertoireView: React.FC<OpeningTrainerProps> = ({ targetPlayer, focus, de
         if (cancelled) return;
         try {
           if (!saveResponseRepertoire(targetPlayer, item)) {
-            setError('Antwortpaket vorbereitet, aber noch nicht dauerhaft gespeichert. Bitte Speicherhinweis beachten.');
+            setError(tr('Antwortpaket vorbereitet, aber noch nicht dauerhaft gespeichert. Bitte Speicherhinweis beachten.', 'Response repertoire prepared, but not yet persisted to disk. See storage alert.'));
           }
         } catch {
-          setError('Antwortpaket vorbereitet, konnte aber nicht gespeichert werden.');
+          setError(tr('Antwortpaket vorbereitet, konnte aber nicht gespeichert werden.', 'Response repertoire prepared, but could not be saved.'));
         }
         setResponse(item);
         setActiveId(item.id);
@@ -96,7 +98,7 @@ const RepertoireView: React.FC<OpeningTrainerProps> = ({ targetPlayer, focus, de
       })
       .catch((reason) => {
         if (!cancelled) {
-          setError(reason instanceof Error ? reason.message : 'Antworttraining konnte nicht vorbereitet werden.');
+          setError(reason instanceof Error ? reason.message : tr('Antworttraining konnte nicht vorbereitet werden.', 'Could not prepare opening response training.'));
           setPreparing(false);
         }
       });
@@ -117,7 +119,7 @@ const RepertoireView: React.FC<OpeningTrainerProps> = ({ targetPlayer, focus, de
       ? favorites.filter((id) => id !== repertoire.id)
       : [...favorites, repertoire.id];
     if (!saveRepertoireFavorites(targetPlayer, next)) {
-      setError('Die Auswahl konnte nicht gespeichert werden.');
+      setError(tr('Die Auswahl konnte nicht gespeichert werden.', 'Selection could not be saved.'));
       return;
     }
     setFavorites(next);
@@ -148,14 +150,14 @@ const RepertoireView: React.FC<OpeningTrainerProps> = ({ targetPlayer, focus, de
       <div className="opening-trainer-topbar">
         <div className="opening-topbar-title">
           <BookOpen size={17} />
-          <strong>{active ? active.name : focus ? focus.name : 'Eröffnungen'}</strong>
+          <strong>{active ? active.name : focus ? focus.name : tr('Eröffnungen', 'Openings')}</strong>
           {active && (
             <span className="opening-color-pill">
-              {active.color === 'b' ? 'Schwarz' : 'Weiß'} · {activeMastered}/{active.branches.length}
+              {colorLabel(active.color)} · {activeMastered}/{active.branches.length}
             </span>
           )}
           {focus && !active && (
-            <span className="opening-color-pill">{focus.color === 'w' ? 'Weiß' : 'Schwarz'}</span>
+            <span className="opening-color-pill">{colorLabel(focus.color)}</span>
           )}
         </div>
         <div className="opening-topbar-actions">
@@ -165,12 +167,12 @@ const RepertoireView: React.FC<OpeningTrainerProps> = ({ targetPlayer, focus, de
             onClick={() => setPickerOpen(true)}
             aria-expanded={pickerOpen}
           >
-            <span>Eröffnung wählen ({favorites.length})</span>
+            <span>{tr(`Eröffnung wählen (${favorites.length})`, `Select opening (${favorites.length})`)}</span>
             <ChevronDown size={15} />
           </button>
           {focus && (
             <button type="button" className="btn-secondary" onClick={onClearFocus}>
-              Fokus beenden
+              {tr('Fokus beenden', 'Exit focus')}
             </button>
           )}
         </div>
@@ -185,10 +187,10 @@ const RepertoireView: React.FC<OpeningTrainerProps> = ({ targetPlayer, focus, de
       <div className="opening-trainer-main">
         {preparing ? (
           <div className="opening-response-preparing" role="status">
-            <strong>Antworttraining wird vorbereitet …</strong>
-            <p>Es entstehen zusammenhängende Fortsetzungen für deine Spielseite.</p>
+            <strong>{tr('Antworttraining wird vorbereitet …', 'Preparing response training…')}</strong>
+            <p>{tr('Es entstehen zusammenhängende Fortsetzungen für deine Spielseite.', 'Generating connected variations for your side.')}</p>
             <button type="button" className="btn-secondary" onClick={onClearFocus}>
-              Abbrechen
+              {tr('Abbrechen', 'Cancel')}
             </button>
           </div>
         ) : active && (favorites.includes(activeId) || response?.id === activeId) ? (
@@ -212,16 +214,16 @@ const RepertoireView: React.FC<OpeningTrainerProps> = ({ targetPlayer, focus, de
               <div>
                 <p>{error}</p>
                 <button type="button" className="btn-secondary" onClick={() => setRetry((value) => value + 1)}>
-                  Erneut vorbereiten
+                  {tr('Erneut vorbereiten', 'Retry preparation')}
                 </button>
               </div>
             ) : (
               <div className="opening-empty-card">
                 <BookOpen size={28} />
-                <h3>Eröffnungsrepertoire trainieren</h3>
-                <p>Wähle eine Eröffnung aus deinem Repertoire oder dem Katalog.</p>
+                <h3>{tr('Eröffnungsrepertoire trainieren', 'Train Opening Repertoire')}</h3>
+                <p>{tr('Wähle eine Eröffnung aus deinem Repertoire oder dem Katalog.', 'Choose an opening from your repertoire or catalog.')}</p>
                 <button type="button" className="btn-primary" onClick={() => setPickerOpen(true)}>
-                  Eröffnung auswählen
+                  {tr('Eröffnung auswählen', 'Choose opening')}
                 </button>
               </div>
             )}
@@ -234,25 +236,25 @@ const RepertoireView: React.FC<OpeningTrainerProps> = ({ targetPlayer, focus, de
           className="collapsible-sheet-backdrop"
           role="dialog"
           aria-modal="true"
-          aria-label="Eröffnungen wählen"
+          aria-label={tr('Eröffnungen wählen', 'Choose openings')}
           onClick={() => setPickerOpen(false)}
         >
           <div className="collapsible-sheet opening-picker-sheet" onClick={(e) => e.stopPropagation()}>
             <div className="collapsible-sheet-header">
-              <strong>Eröffnungen & Repertoire</strong>
-              <button type="button" className="btn-icon" onClick={() => setPickerOpen(false)} aria-label="Schließen">
+              <strong>{tr('Eröffnungen & Repertoire', 'Openings & Repertoire')}</strong>
+              <button type="button" className="btn-icon" onClick={() => setPickerOpen(false)} aria-label={tr('Schließen', 'Close')}>
                 <X size={18} />
               </button>
             </div>
             <div className="collapsible-sheet-body opening-picker-body">
               <section className="opening-favorites-section">
-                <h3>Mein Repertoire</h3>
+                <h3>{tr('Mein Repertoire', 'My Repertoire')}</h3>
                 {response && !favorites.includes(response.id) && (
                   <div className={'opening-favorite-item' + (activeId === response.id ? ' selected' : '')}>
                     <button
                       type="button"
                       className="opening-star-button"
-                      aria-label={response.name + ' zum Repertoire hinzufügen'}
+                      aria-label={response.name + tr(' zum Repertoire hinzufügen', ' add to repertoire')}
                       onClick={() => toggleFavorite(response)}
                     >
                       <Star size={17} />
@@ -267,13 +269,13 @@ const RepertoireView: React.FC<OpeningTrainerProps> = ({ targetPlayer, focus, de
                       }}
                     >
                       <strong>{response.name}</strong>
-                      <small>Für dich vorbereitet · mit {response.color === 'b' ? 'Schwarz' : 'Weiß'}</small>
+                      <small>{tr('Für dich vorbereitet', 'Prepared for you')} · {tr('mit', 'as')} {colorLabel(response.color)}</small>
                     </button>
                   </div>
                 )}
                 <div className="opening-favorite-list">
                   {favorites.length === 0 && !response && (
-                    <p className="opening-sheet-muted">Markiere unten eine Eröffnung für dein Training.</p>
+                    <p className="opening-sheet-muted">{tr('Markiere unten eine Eröffnung für dein Training.', 'Star an opening below to start practicing.')}</p>
                   )}
                   {favorites.map((id) => {
                     const item = getOpeningRepertoire(id, targetPlayer);
@@ -283,7 +285,7 @@ const RepertoireView: React.FC<OpeningTrainerProps> = ({ targetPlayer, focus, de
                         <button
                           type="button"
                           className="opening-star-button active"
-                          aria-label={item.name + ' entfernen'}
+                          aria-label={item.name + tr(' entfernen', ' remove')}
                           onClick={() => toggleFavorite(item)}
                         >
                           <Star size={17} fill="currentColor" />
@@ -300,7 +302,7 @@ const RepertoireView: React.FC<OpeningTrainerProps> = ({ targetPlayer, focus, de
                         >
                           <strong>{item.name}</strong>
                           <small>
-                            Mit {item.color === 'b' ? 'Schwarz' : 'Weiß'} · {item.branches.length} Varianten
+                            {tr('Mit', 'As')} {colorLabel(item.color)} · {item.branches.length} {tr('Varianten', 'lines')}
                           </small>
                         </button>
                       </div>
@@ -314,13 +316,13 @@ const RepertoireView: React.FC<OpeningTrainerProps> = ({ targetPlayer, focus, de
                     aria-pressed={mixed}
                     onClick={() => setMixed((value) => !value)}
                   >
-                    <Shuffle size={14} /> {mixed ? 'Gemischtes Repertoire aktiv' : 'Repertoires gemischt üben'}
+                    <Shuffle size={14} /> {mixed ? tr('Gemischtes Repertoire aktiv', 'Mixed repertoire active') : tr('Repertoires gemischt üben', 'Shuffle repertoires')}
                   </button>
                 )}
               </section>
 
               <section className="opening-discover">
-                <h3>Eröffnungen hinzufügen</h3>
+                <h3>{tr('Eröffnungen hinzufügen', 'Add Openings')}</h3>
                 <label className="opening-search">
                   <Search size={16} />
                   <input
@@ -329,8 +331,8 @@ const RepertoireView: React.FC<OpeningTrainerProps> = ({ targetPlayer, focus, de
                       setQuery(event.target.value);
                       setVisibleCount(20);
                     }}
-                    placeholder="Eröffnung oder ECO suchen"
-                    aria-label="Eröffnungen suchen"
+                    placeholder={tr('Eröffnung oder ECO suchen', 'Search opening or ECO')}
+                    aria-label={tr('Eröffnungen suchen', 'Search openings')}
                   />
                 </label>
                 <div className="opening-catalog-results">
@@ -340,11 +342,11 @@ const RepertoireView: React.FC<OpeningTrainerProps> = ({ targetPlayer, focus, de
                         type="button"
                         className="opening-star-button"
                         disabled={!item.branches.length}
-                        aria-label={item.name + ' zum Repertoire hinzufügen'}
+                        aria-label={item.name + tr(' zum Repertoire hinzufügen', ' add to repertoire')}
                         title={
                           item.branches.length
-                            ? item.branches.length + ' Varianten mit ' + (item.color === 'b' ? 'Schwarz' : 'Weiß')
-                            : 'Hier ist noch kein zusammenhängendes Trainingspaket vorhanden.'
+                            ? item.branches.length + tr(' Varianten mit ', ' lines as ') + colorLabel(item.color)
+                            : tr('Hier ist noch kein zusammenhängendes Trainingspaket vorhanden.', 'No connected training lines available yet.')
                         }
                         onClick={() => {
                           toggleFavorite(item);
@@ -357,22 +359,22 @@ const RepertoireView: React.FC<OpeningTrainerProps> = ({ targetPlayer, focus, de
                         <strong>{item.name}</strong>
                         <small>
                           {item.branches.length
-                            ? 'Mit ' +
-                              (item.color === 'b' ? 'Schwarz' : 'Weiß') +
+                            ? tr('Mit ', 'As ') +
+                              colorLabel(item.color) +
                               ' · ' +
                               item.branches.length +
-                              (item.branches.length === 1 ? ' Variante · ' : ' Varianten · ') +
+                              (item.branches.length === 1 ? tr(' Variante · ', ' line · ') : tr(' Varianten · ', ' lines · ')) +
                               (item.curated
-                                ? 'Lernhinweise'
+                                ? tr('Lernhinweise', 'Study notes')
                                 : item.source === 'engine'
-                                  ? 'Engine-Varianten'
-                                  : 'Katalogtraining')
-                            : 'Nur Eröffnungsstellung · kein Variantenpaket'}
+                                  ? tr('Engine-Varianten', 'Engine lines')
+                                  : tr('Katalogtraining', 'Catalog drill'))
+                            : tr('Nur Eröffnungsstellung · kein Variantenpaket', 'Starting position only · no variation pack')}
                         </small>
                       </div>
                     </div>
                   ))}
-                  {!discover.length && <p className="opening-sheet-muted">Keine weiteren passenden Eröffnungen gefunden.</p>}
+                  {!discover.length && <p className="opening-sheet-muted">{tr('Keine weiteren passenden Eröffnungen gefunden.', 'No additional matching openings found.')}</p>}
                 </div>
                 {discover.length > visibleCount && (
                   <button
@@ -380,7 +382,7 @@ const RepertoireView: React.FC<OpeningTrainerProps> = ({ targetPlayer, focus, de
                     className="btn-secondary opening-show-more"
                     onClick={() => setVisibleCount((value) => value + 20)}
                   >
-                    Weitere Eröffnungen
+                    {tr('Weitere Eröffnungen', 'More openings')}
                   </button>
                 )}
               </section>
@@ -415,6 +417,7 @@ const OpeningSession: React.FC<SessionProps> = ({
   onNextFamily,
   mixed,
 }) => {
+  const { tr } = useI18n();
   const [mode, setMode] = useState<Mode>('abfragen');
   const [enabledIds, setEnabledIds] = useState(() => loadOpeningScope(targetPlayer, repertoire));
   const [roundVersion, setRoundVersion] = useState(0);
@@ -568,7 +571,7 @@ const OpeningSession: React.FC<SessionProps> = ({
         }
       } catch {
         if (!cancelled && opponent) {
-          setEngineMessage('Die Engine ist gerade nicht verfügbar. Du kannst eine neue Trainingsvariante starten.');
+          setEngineMessage(tr('Die Engine ist gerade nicht verfügbar. Du kannst eine neue Trainingsvariante starten.', 'Engine is currently unavailable. You can start a new training line.'));
         }
       } finally {
         if (!cancelled && opponent) setBusy(false);
@@ -630,7 +633,7 @@ const OpeningSession: React.FC<SessionProps> = ({
       </div>
 
       <aside className="opening-trainer-panel">
-        <div className="opening-mode-toggle" aria-label="Trainingsmodus">
+        <div className="opening-mode-toggle" aria-label={tr('Trainingsmodus', 'Training mode')}>
           <button
             type="button"
             className={mode === 'lernen' ? 'active' : ''}
@@ -640,7 +643,7 @@ const OpeningSession: React.FC<SessionProps> = ({
               usedHint.current = true;
             }}
           >
-            <BookOpen size={14} /> Lernen
+            <BookOpen size={14} /> {tr('Lernen', 'Learn')}
           </button>
           <button
             type="button"
@@ -648,7 +651,7 @@ const OpeningSession: React.FC<SessionProps> = ({
             aria-pressed={mode === 'abfragen'}
             onClick={() => setMode('abfragen')}
           >
-            <Lightbulb size={14} /> Abfragen
+            <Lightbulb size={14} /> {tr('Abfragen', 'Quiz')}
           </button>
         </div>
 
@@ -656,26 +659,26 @@ const OpeningSession: React.FC<SessionProps> = ({
           <div className="opening-trainer-status-head">
             <span>
               {freePlay
-                ? 'Freies Spiel'
+                ? tr('Freies Spiel', 'Free play')
                 : busy
-                  ? 'Gegner zieht …'
+                  ? tr('Gegner zieht …', 'Opponent thinking…')
                   : complete
-                    ? 'Variante abgeschlossen'
-                    : 'Repertoirezug'}
+                    ? tr('Variante abgeschlossen', 'Line completed')
+                    : tr('Repertoirezug', 'Repertoire move')}
             </span>
             <span className={`turn-indicator-pill is-compact ${fen.split(' ')[1] === 'b' ? 'is-black' : 'is-white'}`}>
               <i className="turn-indicator-swatch" aria-hidden="true" />
-              {fen.split(' ')[1] === 'b' ? 'Schwarz am Zug' : 'Weiß am Zug'}
+              {turnToMoveLabel(fen.split(' ')[1] === 'b' ? 'b' : 'w')}
             </span>
           </div>
-          <strong>{branchVisible ? branch?.name : 'Erkenne den Aufbau'}</strong>
+          <strong>{branchVisible ? branch?.name : tr('Erkenne den Aufbau', 'Recognize the setup')}</strong>
         </div>
 
-        {!branch && <div className="opening-trainer-note">Wähle über „Varianten“ mindestens eine Variante aus.</div>}
+        {!branch && <div className="opening-trainer-note">{tr('Wähle über „Varianten“ mindestens eine Variante aus.', 'Select at least one line under "Lines".')}</div>}
 
         {wrong && (
           <div className="opening-feedback wrong">
-            Anderer Zug. Gesucht ist deine Repertoire-Antwort.
+            {tr('Anderer Zug. Gesucht ist deine Repertoire-Antwort.', 'Different move. Play your prepared repertoire move.')}
           </div>
         )}
 
@@ -683,16 +686,16 @@ const OpeningSession: React.FC<SessionProps> = ({
           <div className="opening-feedback correct">
             <CheckCircle2 size={16} />
             <span>
-              Gelöst!{' '}
+              {tr('Gelöst!', 'Solved!')}{' '}
               {storageProblem
-                ? 'Noch nicht gespeichert.'
-                : `Nächste Wiederholung: ${formatDueIn(reviews.reviews[branch!.reviewKey])}`}
+                ? tr('Noch nicht gespeichert.', 'Not saved yet.')
+                : `${tr('Nächste Wiederholung:', 'Next review:')} ${formatDueIn(reviews.reviews[branch!.reviewKey])}`}
             </span>
           </div>
         )}
 
         {freePlay && chessRef.current.isGameOver() && (
-          <p className="opening-trainer-note">Partie beendet. Starte eine neue Variante.</p>
+          <p className="opening-trainer-note">{tr('Partie beendet. Starte eine neue Variante.', 'Game over. Start a new line.')}</p>
         )}
 
         {engineMessage && (
@@ -703,8 +706,8 @@ const OpeningSession: React.FC<SessionProps> = ({
 
         {!complete && branch && !freePlay && (
           <div className="opening-next-move">
-            <span>{busy ? 'Gegner am Zug' : 'Deine Antwort'}</span>
-            <strong>{showAnswer ? expectedSan : 'Zug auf dem Brett ausführen'}</strong>
+            <span>{busy ? tr('Gegner am Zug', 'Opponent to move') : tr('Deine Antwort', 'Your response')}</span>
+            <strong>{showAnswer ? expectedSan : tr('Zug auf dem Brett ausführen', 'Play move on the board')}</strong>
           </div>
         )}
 
@@ -719,7 +722,7 @@ const OpeningSession: React.FC<SessionProps> = ({
                 setHint(1);
               }}
             >
-              Figur
+              {tr('Figur', 'Piece')}
             </button>
             <button
               type="button"
@@ -730,7 +733,7 @@ const OpeningSession: React.FC<SessionProps> = ({
                 setHint(2);
               }}
             >
-              Zug zeigen
+              {tr('Zug zeigen', 'Show move')}
             </button>
           </div>
         )}
@@ -745,7 +748,7 @@ const OpeningSession: React.FC<SessionProps> = ({
                 if (!onNextFamily()) beginRound();
               }}
             >
-              <ArrowRight size={15} /> {mixed ? 'Nächste Eröffnung' : 'Nächste Variante'}
+              <ArrowRight size={15} /> {mixed ? tr('Nächste Eröffnung', 'Next opening') : tr('Nächste Variante', 'Next line')}
             </button>
           ) : (
             <button
@@ -754,12 +757,12 @@ const OpeningSession: React.FC<SessionProps> = ({
               disabled={!enabledBranches.length}
               onClick={() => beginRound()}
             >
-              <Shuffle size={15} /> Neue Variante
+              <Shuffle size={15} /> {tr('Neue Variante', 'New line')}
             </button>
           )}
           {branch && (
             <button type="button" className="btn-secondary" onClick={() => beginRound(enabledBranches, branch)}>
-              <RotateCcw size={14} /> Wiederholen
+              <RotateCcw size={14} /> {tr('Wiederholen', 'Repeat')}
             </button>
           )}
         </div>
@@ -771,7 +774,7 @@ const OpeningSession: React.FC<SessionProps> = ({
             disabled={!window.electronAPI}
             onClick={() => setFreePlay(true)}
           >
-            <Swords size={14} /> Gegen Stockfish weiterspielen
+            <Swords size={14} /> {tr('Gegen Stockfish weiterspielen', 'Continue vs. Stockfish')}
           </button>
         )}
 
@@ -782,7 +785,7 @@ const OpeningSession: React.FC<SessionProps> = ({
             onClick={() => setActiveSheet((cur) => (cur === 'scope' ? 'none' : 'scope'))}
           >
             <ListFilter size={14} />
-            <span>Varianten ({enabledBranches.length})</span>
+            <span>{tr('Varianten', 'Lines')} ({enabledBranches.length})</span>
           </button>
           <button
             type="button"
@@ -790,7 +793,7 @@ const OpeningSession: React.FC<SessionProps> = ({
             onClick={() => setActiveSheet((cur) => (cur === 'plan' ? 'none' : 'plan'))}
           >
             <BookOpen size={14} />
-            <span>Plan & Züge ({history.length})</span>
+            <span>{tr('Plan & Züge', 'Plan & Moves')} ({history.length})</span>
           </button>
         </div>
       </aside>
@@ -804,8 +807,8 @@ const OpeningSession: React.FC<SessionProps> = ({
         >
           <div className="collapsible-sheet" onClick={(e) => e.stopPropagation()}>
             <div className="collapsible-sheet-header">
-              <strong>{activeSheet === 'scope' ? `Trainingsumfang (${enabledBranches.length})` : 'Plan & gespielte Züge'}</strong>
-              <button type="button" className="btn-icon" onClick={() => setActiveSheet('none')} aria-label="Schließen">
+              <strong>{activeSheet === 'scope' ? `${tr('Trainingsumfang', 'Training scope')} (${enabledBranches.length})` : tr('Plan & gespielte Züge', 'Plan & Played Moves')}</strong>
+              <button type="button" className="btn-icon" onClick={() => setActiveSheet('none')} aria-label={tr('Schließen', 'Close')}>
                 <X size={18} />
               </button>
             </div>
@@ -813,7 +816,7 @@ const OpeningSession: React.FC<SessionProps> = ({
               {activeSheet === 'scope' ? (
                 <div className="opening-branch-scope-list">
                   <p className="opening-sheet-muted">
-                    Der Gegner wählt zufällig aus den aktivierten Varianten.
+                    {tr('Der Gegner wählt zufällig aus den aktivierten Varianten.', 'The opponent picks randomly from enabled lines.')}
                   </p>
                   {repertoire.branches.map((item) => (
                     <label key={item.id} className="opening-scope-row">
@@ -825,7 +828,7 @@ const OpeningSession: React.FC<SessionProps> = ({
                       <span>
                         <strong>{item.name}</strong>
                         <small>
-                          {openingOwnMoveCount(item.moves, repertoire.color)} eigene Züge ·{' '}
+                          {openingOwnMoveCount(item.moves, repertoire.color)} {tr('eigene Züge', 'own moves')} ·{' '}
                           {formatDueIn(reviews.reviews[item.reviewKey])}
                         </small>
                       </span>
@@ -837,7 +840,7 @@ const OpeningSession: React.FC<SessionProps> = ({
                   {branchVisible && branch?.note && <div className="opening-dev-note">{branch.note}</div>}
                   {repertoire.plan.length > 0 && (
                     <div className="opening-learning-plan">
-                      <strong>Worauf du achten solltest</strong>
+                      <strong>{tr('Worauf du achten solltest', 'Key Ideas')}</strong>
                       <ul>
                         {repertoire.plan.map((step) => (
                           <li key={step}>{step}</li>
@@ -846,10 +849,10 @@ const OpeningSession: React.FC<SessionProps> = ({
                     </div>
                   )}
                   <div className="opening-played-moves-box">
-                    <strong>Gespielte Züge ({history.length})</strong>
+                    <strong>{tr('Gespielte Züge', 'Moves played')} ({history.length})</strong>
                     <div className="opening-move-list">
                       {history.length === 0 ? (
-                        <span className="opening-sheet-muted">Noch keine Züge gespielt.</span>
+                        <span className="opening-sheet-muted">{tr('Noch keine Züge gespielt.', 'No moves played yet.')}</span>
                       ) : (
                         history.map((san, i) => (
                           <span key={i} className="played">
@@ -862,10 +865,10 @@ const OpeningSession: React.FC<SessionProps> = ({
                   </div>
                   <p className="opening-sheet-muted">
                     {repertoire.curated
-                      ? 'Lernen und Hilfen zählen als unterstützte Wiederholung. Selbst gelöste Abfragen verlängern den Wiederholungsabstand.'
+                      ? tr('Lernen und Hilfen zählen als unterstützte Wiederholung. Selbst gelöste Abfragen verlängern den Wiederholungsabstand.', 'Learn mode and hints count as assisted reviews. Unassisted solves extend the spaced-repetition interval.')
                       : repertoire.source === 'engine'
-                        ? 'Enginegestütztes Antwortpaket. Der Gegner variiert seine Antworten; deine vorbereiteten Züge bleiben konsistent.'
-                        : 'Dieses Paket übt Katalog-Zugfolgen.'}
+                        ? tr('Enginegestütztes Antwortpaket. Der Gegner variiert seine Antworten; deine vorbereiteten Züge bleiben konsistent.', 'Engine-backed response pack. The opponent varies replies while your repertoire stays consistent.')
+                        : tr('Dieses Paket übt Katalog-Zugfolgen.', 'This pack drills catalog move sequences.')}
                   </p>
                 </div>
               )}

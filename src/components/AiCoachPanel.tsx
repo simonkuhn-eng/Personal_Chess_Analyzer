@@ -29,6 +29,12 @@ import { principalVariationSan } from '../utils/reviewPresentation';
 import { isReliableGameMove } from '../utils/evaluationReliability';
 import { QualityBadge } from './QualityBadge';
 import { qualityAppearance } from '../utils/moveQuality';
+import { colorLabel, useI18n } from '../utils/i18n';
+import {
+  parseCoachMoveSegments,
+  type AiCoachMovePreview,
+  type CoachMoveResolutionContext,
+} from '../utils/coachMoveLinks';
 
 interface AiCoachPanelProps {
   game: GameAnalysis;
@@ -42,6 +48,7 @@ interface AiCoachPanelProps {
   onReanchorToPly: (ply: number) => void;
   onFlipBoard: () => void;
   onExplore: (anchorPly: number, line: string[], label: string, autoplay?: boolean) => void;
+  onPreviewMove?: (preview: AiCoachMovePreview | null) => void;
 }
 
 interface ChatMessage {
@@ -105,33 +112,116 @@ function formatPlyLabel(game: GameAnalysis, ply: number): string {
   return `${m.moveNumber}.${m.color === 'b' ? '..' : ''} ${m.san}`;
 }
 
-function renderInlineMarkdown(text: string): React.ReactNode[] {
+interface MoveRenderOptions {
+  moveContext: CoachMoveResolutionContext;
+  activeKey: string | null;
+  pinnedKey: string | null;
+  tooltip: string;
+  onHoverChange: (entry: { key: string; preview: AiCoachMovePreview } | null) => void;
+  onTogglePin: (entry: { key: string; preview: AiCoachMovePreview }) => void;
+}
+
+function renderMoveAwareText(
+  text: string,
+  chainFen: string | null,
+  precedingText: string,
+  tokenPrefix: string,
+  options: MoveRenderOptions,
+): { nodes: React.ReactNode[]; endChainFen: string | null } {
+  const { segments, endChainFen } = parseCoachMoveSegments(text, options.moveContext, chainFen, precedingText);
+  const nodes = segments.map((seg, idx) => {
+    if (seg.type === 'text') return seg.text;
+    const tokenKey = `${tokenPrefix}-${idx}-${seg.preview.uci}`;
+    const isPinned = options.pinnedKey === tokenKey;
+    const isActive = options.activeKey === tokenKey;
+    return (
+      <button
+        key={tokenKey}
+        type="button"
+        className={`ai-coach-move-token${isActive ? ' is-active' : ''}${isPinned ? ' is-pinned' : ''}`}
+        title={options.tooltip}
+        aria-pressed={isPinned}
+        onMouseEnter={() => options.onHoverChange({ key: tokenKey, preview: seg.preview })}
+        onMouseLeave={() => options.onHoverChange(null)}
+        onFocus={() => options.onHoverChange({ key: tokenKey, preview: seg.preview })}
+        onBlur={() => options.onHoverChange(null)}
+        onClick={(ev) => {
+          ev.stopPropagation();
+          options.onTogglePin({ key: tokenKey, preview: seg.preview });
+        }}
+      >
+        {seg.text}
+      </button>
+    );
+  });
+  return { nodes, endChainFen };
+}
+
+function renderInlineMarkdown(
+  text: string,
+  blockKey: string,
+  options?: MoveRenderOptions,
+): React.ReactNode[] {
   const tokens: React.ReactNode[] = [];
   const pattern = /(\*\*[^*]+\*\*|`[^`]+`)/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let keyIdx = 0;
+  let chainFen: string | null = null;
+  let precedingText = '';
+
+  const pushPlainSegment = (raw: string, segPrefix: string) => {
+    if (!raw) return;
+    if (!options) {
+      tokens.push(raw);
+      return;
+    }
+    const res = renderMoveAwareText(raw, chainFen, precedingText, segPrefix, options);
+    chainFen = res.endChainFen;
+    precedingText += raw;
+    tokens.push(...res.nodes);
+  };
 
   while ((match = pattern.exec(text)) !== null) {
     if (match.index > lastIndex) {
-      tokens.push(text.slice(lastIndex, match.index));
+      pushPlainSegment(text.slice(lastIndex, match.index), `${blockKey}-t-${keyIdx}`);
     }
     const token = match[0];
     if (token.startsWith('**') && token.endsWith('**')) {
-      tokens.push(<strong key={`b-${keyIdx++}`}>{token.slice(2, -2)}</strong>);
+      const inner = token.slice(2, -2);
+      if (!options) {
+        tokens.push(<strong key={`b-${keyIdx++}`}>{inner}</strong>);
+      } else {
+        const res = renderMoveAwareText(inner, chainFen, precedingText, `${blockKey}-b-${keyIdx}`, options);
+        chainFen = res.endChainFen;
+        precedingText += inner;
+        tokens.push(<strong key={`b-${keyIdx++}`}>{res.nodes}</strong>);
+      }
     } else if (token.startsWith('`') && token.endsWith('`')) {
-      tokens.push(<code key={`c-${keyIdx++}`}>{token.slice(1, -1)}</code>);
+      const inner = token.slice(1, -1);
+      if (!options) {
+        tokens.push(<code key={`c-${keyIdx++}`}>{inner}</code>);
+      } else {
+        const res = renderMoveAwareText(inner, chainFen, precedingText, `${blockKey}-c-${keyIdx}`, options);
+        chainFen = res.endChainFen;
+        precedingText += inner;
+        tokens.push(<code key={`c-${keyIdx++}`}>{res.nodes}</code>);
+      }
     }
     lastIndex = pattern.lastIndex;
   }
 
   if (lastIndex < text.length) {
-    tokens.push(text.slice(lastIndex));
+    pushPlainSegment(text.slice(lastIndex), `${blockKey}-tail-${keyIdx}`);
   }
   return tokens;
 }
 
-const SafeCoachMarkdown: React.FC<{ content: string }> = ({ content }) => {
+const SafeCoachMarkdown: React.FC<{
+  content: string;
+  msgKey?: string;
+  moveOptions?: MoveRenderOptions;
+}> = ({ content, msgKey = 'msg', moveOptions }) => {
   const lines = content.replace(/\r\n/g, '\n').split('\n');
   const blocks: React.ReactNode[] = [];
   let listItems: string[] = [];
@@ -140,19 +230,20 @@ const SafeCoachMarkdown: React.FC<{ content: string }> = ({ content }) => {
 
   const flushList = () => {
     if (listItems.length === 0) return;
+    const listIdx = keyCounter++;
     if (listOrdered) {
       blocks.push(
-        <ol key={`ol-${keyCounter++}`}>
+        <ol key={`ol-${listIdx}`}>
           {listItems.map((item, idx) => (
-            <li key={idx}>{renderInlineMarkdown(item)}</li>
+            <li key={idx}>{renderInlineMarkdown(item, `${msgKey}-ol-${listIdx}-${idx}`, moveOptions)}</li>
           ))}
         </ol>,
       );
     } else {
       blocks.push(
-        <ul key={`ul-${keyCounter++}`}>
+        <ul key={`ul-${listIdx}`}>
           {listItems.map((item, idx) => (
-            <li key={idx}>{renderInlineMarkdown(item)}</li>
+            <li key={idx}>{renderInlineMarkdown(item, `${msgKey}-ul-${listIdx}-${idx}`, moveOptions)}</li>
           ))}
         </ul>,
       );
@@ -169,8 +260,9 @@ const SafeCoachMarkdown: React.FC<{ content: string }> = ({ content }) => {
 
     if (trimmed.startsWith('### ') || trimmed.startsWith('## ') || trimmed.startsWith('# ')) {
       flushList();
+      const headingIdx = keyCounter++;
       const headingText = trimmed.replace(/^#{1,3}\s+/, '');
-      blocks.push(<h4 key={`h-${keyCounter++}`}>{renderInlineMarkdown(headingText)}</h4>);
+      blocks.push(<h4 key={`h-${headingIdx}`}>{renderInlineMarkdown(headingText, `${msgKey}-h-${headingIdx}`, moveOptions)}</h4>);
       continue;
     }
 
@@ -191,7 +283,8 @@ const SafeCoachMarkdown: React.FC<{ content: string }> = ({ content }) => {
     }
 
     flushList();
-    blocks.push(<p key={`p-${keyCounter++}`}>{renderInlineMarkdown(trimmed)}</p>);
+    const paraIdx = keyCounter++;
+    blocks.push(<p key={`p-${paraIdx}`}>{renderInlineMarkdown(trimmed, `${msgKey}-p-${paraIdx}`, moveOptions)}</p>);
   }
 
   flushList();
@@ -210,7 +303,9 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
   onReanchorToPly,
   onFlipBoard,
   onExplore,
+  onPreviewMove,
 }) => {
+  const { lang, tr } = useI18n();
   const [modelFamily, setModelFamily] = useState<AiCoachModelFamily>(readStoredModelFamily);
   const [hydrogenEffort, setHydrogenEffort] = useState<'high' | 'xhigh'>(readStoredHydrogenEffort);
   const [neonEffort, setNeonEffort] = useState<AiCoachEffort>(readStoredNeonEffort);
@@ -224,6 +319,8 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [initialQuestion, setInitialQuestion] = useState('');
   const [followUpInput, setFollowUpInput] = useState('');
+  const [hoveredPreview, setHoveredPreview] = useState<{ key: string; preview: AiCoachMovePreview } | null>(null);
+  const [pinnedPreview, setPinnedPreview] = useState<{ key: string; preview: AiCoachMovePreview } | null>(null);
 
   const activeRequestIdRef = useRef<string | null>(null);
   const lastAutoTokenRef = useRef<number>(0);
@@ -233,6 +330,40 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
   const anchorMove: MoveAnalysis | undefined = anchorPly > 0 ? game.moves[anchorPly - 1] : undefined;
   const isPositionOnly = !anchorMove;
   const hasDrifted = currentPly !== anchorPly;
+
+  useEffect(() => {
+    setHoveredPreview(null);
+    setPinnedPreview(null);
+  }, [currentPly, anchorPly]);
+
+  useEffect(() => {
+    onPreviewMove?.(hoveredPreview?.preview ?? pinnedPreview?.preview ?? null);
+  }, [hoveredPreview, pinnedPreview, onPreviewMove]);
+
+  useEffect(() => {
+    return () => {
+      onPreviewMove?.(null);
+    };
+  }, [onPreviewMove]);
+
+  const moveRenderOptions = useMemo<MoveRenderOptions>(() => {
+    const moveContext: CoachMoveResolutionContext = {
+      currentFen,
+      anchorFenBefore: anchorMove?.fenBefore,
+      anchorFenAfter: anchorMove?.fenAfter,
+      anchorMoveNumber: anchorMove?.moveNumber,
+      anchorColor: anchorMove?.color,
+    };
+    return {
+      moveContext,
+      activeKey: hoveredPreview?.key ?? pinnedPreview?.key ?? null,
+      pinnedKey: pinnedPreview?.key ?? null,
+      tooltip: tr('Auf dem Brett animieren (Klick fixiert)', 'Preview move on board (click to pin)'),
+      onHoverChange: setHoveredPreview,
+      onTogglePin: (entry) =>
+        setPinnedPreview((prev) => (prev?.key === entry.key ? null : entry)),
+    };
+  }, [currentFen, anchorMove, hoveredPreview?.key, pinnedPreview?.key, tr]);
 
   const playerColor = useMemo(
     () => resolvePlayerColor(game.white, game.black, targetPlayer, game.site),
@@ -402,7 +533,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
     setStreamingText('');
     setLiveTools([]);
     setLiveStatus(
-      `${modelFamily === 'neon' ? 'Gemini 4 Neon' : 'Gemini 4 Hydrogen (${effectiveEffort})'} wird vorbereitet …`.replace(
+      `${modelFamily === 'neon' ? 'Gemini 4 Neon' : 'Gemini 4 Hydrogen (${effectiveEffort})'} ${tr('wird vorbereitet …', 'preparing …')}`.replace(
         '(${effectiveEffort})',
         effectiveEffort === 'xhigh' ? 'Extra High' : effectiveEffort === 'high' ? 'High' : '',
       ),
@@ -447,6 +578,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
         question: questionText,
         conversationId: useConversationId,
         isPositionOnly,
+        language: lang,
       })
       .then((res) => {
         if (!res.ok && res.error && activeRequestIdRef.current === reqId) {
@@ -510,11 +642,11 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
       : undefined);
 
   const hasAssistantAnswer = messages.some((m) => m.role === 'assistant');
-  const anchorLabel = formatPlyLabel(game, anchorPly);
-  const currentBoardLabel = formatPlyLabel(game, currentPly);
+  const anchorLabel = anchorPly <= 0 ? tr('Ausgangsstellung', 'Starting position') : formatPlyLabel(game, anchorPly);
+  const currentBoardLabel = currentPly <= 0 ? tr('Ausgangsstellung', 'Starting position') : formatPlyLabel(game, currentPly);
 
   return (
-    <section className="ai-coach-panel" aria-label="KI-Zugerklärung">
+    <section className="ai-coach-panel" aria-label={tr('KI-Zugerklärung', 'AI Move Explanation')}>
       {/* Dedicated Top Bar to Return to Main Analysis */}
       <div className="ai-coach-back-bar">
         <button
@@ -526,16 +658,16 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
           }}
         >
           <ArrowLeft size={14} />
-          <span>Zurück zur Hauptanalyse</span>
+          <span>{tr('Zurück zur Hauptanalyse', 'Back to Main Review')}</span>
         </button>
-        <span className="ai-coach-page-tag">KI-Erklärungsmodus</span>
+        <span className="ai-coach-page-tag">{tr('KI-Erklärungsmodus', 'AI EXPLANATION MODE')}</span>
       </div>
 
       <header className="ai-coach-header">
         <div className="ai-coach-header-title">
           <div className="ai-coach-title-row">
             <Sparkles size={17} color="#81b64c" aria-hidden="true" />
-            <h2>KI-Zugerklärung</h2>
+            <h2>{tr('KI-Zugerklärung', 'AI Move Explanation')}</h2>
             <span className="ai-coach-move-badge">{anchorLabel}</span>
             {moveQuality && (
               <span className="ai-coach-quality-tag">
@@ -546,25 +678,25 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
           </div>
           <p className="ai-coach-subtitle">
             {anchorMove
-              ? `Erklärter Zug · Sicht: ${anchorMove.color === 'w' ? 'Weiß' : 'Schwarz'}${
+              ? `${tr('Erklärter Zug · Sicht', 'Explained move · Perspective')}: ${colorLabel(anchorMove.color, lang)}${
                   moveCategory(anchorMove) !== 'best' && anchorMove.winChanceDrop >= 2
-                    ? ` · −${anchorMove.winChanceDrop.toFixed(1)}% Gewinnchance`
+                    ? ` · −${anchorMove.winChanceDrop.toFixed(1)}% ${tr('Gewinnchance', 'win chance')}`
                     : ''
                 }`
-              : `${game.openingName || game.eco || 'Stellung vor dem 1. Zug'}`}
+              : `${game.openingName || game.eco || tr('Stellung vor dem 1. Zug', 'Position before move 1')}`}
           </p>
         </div>
       </header>
 
       {/* Model & Effort selector (Subscription via Antigravity CLI) */}
       <div className="ai-coach-model-bar">
-        <div className="ai-coach-segmented" role="group" aria-label="KI-Modell wählen">
+        <div className="ai-coach-segmented" role="group" aria-label={tr('KI-Modell wählen', 'Choose AI model')}>
           <button
             type="button"
             className={`ai-coach-model-btn ${modelFamily === 'hydrogen' ? 'active' : ''}`}
             disabled={running}
             onClick={() => setModelFamily('hydrogen')}
-            title="Gemini 4 Hydrogen (immer mit High/Extra-High Thinking) über dein Antigravity-Abo"
+            title={tr('Gemini 4 Hydrogen (immer mit High/Extra-High Thinking) über dein Antigravity-Abo', 'Gemini 4 Hydrogen (High/Extra-High Thinking) via Antigravity')}
           >
             <strong>Hydrogen</strong>
             <span>High</span>
@@ -574,10 +706,10 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
             className={`ai-coach-model-btn ${modelFamily === 'neon' ? 'active' : ''}`}
             disabled={running}
             onClick={() => setModelFamily('neon')}
-            title="Gemini 4 Neon über dein Antigravity-Abo"
+            title={tr('Gemini 4 Neon über dein Antigravity-Abo', 'Gemini 4 Neon via Antigravity')}
           >
             <strong>Neon</strong>
-            <span>Flexibel</span>
+            <span>{tr('Flexibel', 'Flexible')}</span>
           </button>
         </div>
 
@@ -585,17 +717,17 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
           <span>Thinking</span>
           {modelFamily === 'hydrogen' ? (
             <select
-              aria-label="Denktiefe wählen"
+              aria-label={tr('Denktiefe wählen', 'Select thinking effort')}
               value={hydrogenEffort}
               disabled={running}
               onChange={(e) => setHydrogenEffort(e.target.value === 'xhigh' ? 'xhigh' : 'high')}
             >
-              <option value="high">High (Standard)</option>
+              <option value="high">{tr('High (Standard)', 'High (Default)')}</option>
               <option value="xhigh">Extra High</option>
             </select>
           ) : (
             <select
-              aria-label="Denktiefe wählen"
+              aria-label={tr('Denktiefe wählen', 'Select thinking effort')}
               value={neonEffort}
               disabled={running}
               onChange={(e) => setNeonEffort(e.target.value as AiCoachEffort)}
@@ -610,15 +742,15 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
       </div>
 
       {/* Board Navigation Bar inside AI Explanation Page */}
-      <div className="ai-coach-nav-bar" aria-label="Brett-Navigation">
+      <div className="ai-coach-nav-bar" aria-label={tr('Brett-Navigation', 'Board navigation')}>
         <div className="ai-coach-nav-btns">
           <button
             type="button"
             className="btn-icon"
             onClick={() => onSelectPly(0)}
             disabled={currentPly === 0}
-            title="Zum Anfang"
-            aria-label="Zum Anfang"
+            title={tr('Zum Anfang', 'Go to start')}
+            aria-label={tr('Zum Anfang', 'Go to start')}
           >
             <ChevronsLeft size={16} />
           </button>
@@ -627,12 +759,12 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
             className="btn-icon"
             onClick={() => onSelectPly(Math.max(0, currentPly - 1))}
             disabled={currentPly === 0}
-            title="Vorheriger Zug (Pfeil Links)"
-            aria-label="Vorheriger Zug"
+            title={tr('Vorheriger Zug (Pfeil Links)', 'Previous move (Left Arrow)')}
+            aria-label={tr('Vorheriger Zug', 'Previous move')}
           >
             <ChevronLeft size={16} />
           </button>
-          <span className="ai-coach-nav-pos" title="Aktuelle Brettstellung (Pfeiltasten Links/Rechts nutzbar)">
+          <span className="ai-coach-nav-pos" title={tr('Aktuelle Brettstellung (Pfeiltasten Links/Rechts nutzbar)', 'Current board position (Left/Right arrow keys work)')}>
             {currentPly === 0 ? 'Start' : `${currentBoardLabel}`} ({currentPly}/{game.moves.length})
           </span>
           <button
@@ -640,8 +772,8 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
             className="btn-icon"
             onClick={() => onSelectPly(Math.min(game.moves.length, currentPly + 1))}
             disabled={currentPly >= game.moves.length}
-            title="Nächster Zug (Pfeil Rechts)"
-            aria-label="Nächster Zug"
+            title={tr('Nächster Zug (Pfeil Rechts)', 'Next move (Right Arrow)')}
+            aria-label={tr('Nächster Zug', 'Next move')}
           >
             <ChevronRight size={16} />
           </button>
@@ -650,8 +782,8 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
             className="btn-icon"
             onClick={() => onSelectPly(game.moves.length)}
             disabled={currentPly >= game.moves.length}
-            title="Zum Ende"
-            aria-label="Zum Ende"
+            title={tr('Zum Ende', 'Go to end')}
+            aria-label={tr('Zum Ende', 'Go to end')}
           >
             <ChevronsRight size={16} />
           </button>
@@ -660,8 +792,8 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
           type="button"
           className="btn-icon"
           onClick={onFlipBoard}
-          title="Brett drehen (F)"
-          aria-label="Brett drehen"
+          title={tr('Brett drehen (F)', 'Flip board (F)')}
+          aria-label={tr('Brett drehen', 'Flip board')}
         >
           <RotateCcw size={15} />
         </button>
@@ -671,26 +803,26 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
       {hasDrifted && (
         <div className="ai-coach-drift-bar" role="status">
           <span>
-            Brett zeigt <strong>{currentBoardLabel}</strong> · Chat bleibt bei <strong>{anchorLabel}</strong>
+            {tr('Brett zeigt', 'Board shows')} <strong>{currentBoardLabel}</strong> · {tr('Chat bleibt bei', 'Chat stays on')} <strong>{anchorLabel}</strong>
           </span>
           <div className="ai-coach-drift-actions">
             <button
               type="button"
               className="btn-secondary btn-sm"
               onClick={() => onSelectPly(anchorPly)}
-              title={`Brett zurück zu ${anchorLabel} springen`}
+              title={tr(`Brett zurück zu ${anchorLabel} springen`, `Jump board back to ${anchorLabel}`)}
             >
               <LocateFixed size={12} />
-              <span>Zu {anchorLabel}</span>
+              <span>{tr('Zu', 'Jump to')} {anchorLabel}</span>
             </button>
             <button
               type="button"
               className="btn-primary btn-sm"
               onClick={() => onReanchorToPly(currentPly)}
-              title={`Stattdessen ${currentBoardLabel} von der KI erklären lassen`}
+              title={tr(`Stattdessen ${currentBoardLabel} von der KI erklären lassen`, `Ask AI to explain ${currentBoardLabel} instead`)}
             >
               <Sparkles size={12} />
-              <span>Diesen Zug erklären</span>
+              <span>{tr('Diesen Zug erklären', 'Explain this move')}</span>
             </button>
           </div>
         </div>
@@ -701,12 +833,12 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
         <div className="ai-coach-context-strip">
           <div className="ai-coach-context-evals">
             <span>
-              Nach <strong>{anchorMove.san}</strong>:{' '}
+              {tr('Nach', 'After')} <strong>{anchorMove.san}</strong>:{' '}
               {formatEval(anchorMove.evalAfter.scoreCp, anchorMove.evalAfter.mate)}
             </span>
             {canCompareMoves && bestMoveDisplaySan && (
               <span>
-                Besser: <strong>{bestMoveDisplaySan}</strong> (
+                {tr('Besser:', 'Better:')} <strong>{bestMoveDisplaySan}</strong> (
                 {formatEval(anchorMove.evalBefore.scoreCp, anchorMove.evalBefore.mate)})
               </span>
             )}
@@ -720,13 +852,13 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                   onExplore(
                     anchorPly - 1,
                     [anchorMove.uci, ...anchorMove.evalAfter.pv],
-                    'Partiezug + Antwort',
+                    tr('Partiezug + Antwort', 'Game move + reply'),
                     true,
                   )
                 }
               >
                 <Play size={12} />
-                <span>Antwort zeigen</span>
+                <span>{tr('Antwort zeigen', 'Show reply')}</span>
               </button>
             )}
             {canCompareMoves && (
@@ -734,11 +866,11 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                 type="button"
                 className="btn-secondary btn-sm"
                 onClick={() =>
-                  onExplore(anchorPly - 1, anchorMove.evalBefore.pv, 'Enginealternative', true)
+                  onExplore(anchorPly - 1, anchorMove.evalBefore.pv, tr('Enginealternative', 'Engine alternative'), true)
                 }
               >
                 <Play size={12} />
-                <span>Alternative</span>
+                <span>{tr('Alternative', 'Alternative')}</span>
               </button>
             )}
           </div>
@@ -751,8 +883,8 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
           <div className="ai-coach-error" role="alert">
             <AlertCircle size={16} />
             <div>
-              <strong>Antigravity CLI nicht verfügbar</strong>
-              <p>{status.error || 'Bitte Antigravity CLI (agy) installieren und einmal anmelden.'}</p>
+              <strong>{tr('Antigravity CLI nicht verfügbar', 'Antigravity CLI unavailable')}</strong>
+              <p>{status.error || tr('Bitte Antigravity CLI (agy) installieren und einmal anmelden.', 'Please install Antigravity CLI (agy) and sign in once.')}</p>
             </div>
           </div>
         )}
@@ -760,15 +892,15 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
         {messages.length === 0 && !running && !error && (
           <div className="ai-coach-empty-card">
             <p>
-              Lass dir {anchorMove ? `Zug ${anchorMove.san}` : 'diese Stellung'} mit verständlichen{' '}
-              <strong>Schach-Faustregeln</strong> erklären (z. B. Bauernstruktur, Figurenaktivität,
-              Spannung halten). Du kannst währenddessen jederzeit per Pfeiltasten am Brett vor- und
-              zurückgehen.
+              {tr(
+                `Lass dir ${anchorMove ? `Zug ${anchorMove.san}` : 'diese Stellung'} mit verständlichen Schach-Faustregeln erklären (z. B. Bauernstruktur, Figurenaktivität, Spannung halten). Du kannst währenddessen jederzeit per Pfeiltasten am Brett vor- und zurückgehen.`,
+                `Get ${anchorMove ? `move ${anchorMove.san}` : 'this position'} explained using practical rules of thumb (pawn structure, piece activity, keeping tension). You can step forward and backward on the board anytime without losing this chat.`,
+              )}
             </p>
             <input
               type="text"
               className="ai-coach-question-input"
-              placeholder="Optionale Frage (z. B. Warum nicht lieber zurückziehen?)"
+              placeholder={tr('Optionale Frage (z. B. Warum nicht lieber zurückziehen?)', 'Optional question (e.g. Why retreat instead of trading?)')}
               value={initialQuestion}
               onChange={(e) => setInitialQuestion(e.target.value)}
               onKeyDown={(e) => {
@@ -785,7 +917,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
               onClick={() => triggerExplain({ question: initialQuestion, resetChat: true })}
             >
               <Sparkles size={15} />
-              <span>{anchorMove ? 'Diesen Zug erklären' : 'Stellung erklären'}</span>
+              <span>{anchorMove ? tr('Diesen Zug erklären', 'Explain this move') : tr('Stellung erklären', 'Explain position')}</span>
             </button>
           </div>
         )}
@@ -816,7 +948,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                     ))}
                   </div>
                 )}
-                <SafeCoachMarkdown content={msg.text} />
+                <SafeCoachMarkdown content={msg.text} msgKey={msg.id} moveOptions={moveRenderOptions} />
                 <div className="ai-coach-msg-meta">
                   <span>
                     {formatModelDisplay(msg.modelId)}
@@ -832,7 +964,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
           <div className="ai-coach-streaming-card" role="status">
             <div className="ai-coach-loading-row">
               <span className="spin-dot" />
-              <span>{liveStatus || 'KI denkt nach …'}</span>
+              <span>{liveStatus || tr('KI denkt nach …', 'AI thinking …')}</span>
               <button
                 type="button"
                 className="btn-secondary btn-sm"
@@ -840,7 +972,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                 style={{ marginLeft: 'auto' }}
               >
                 <StopIcon size={12} />
-                <span>Abbrechen</span>
+                <span>{tr('Abbrechen', 'Cancel')}</span>
               </button>
             </div>
             {liveTools.length > 0 && (
@@ -854,7 +986,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                 ))}
               </div>
             )}
-            {streamingText && <SafeCoachMarkdown content={streamingText} />}
+            {streamingText && <SafeCoachMarkdown content={streamingText} msgKey="stream" moveOptions={moveRenderOptions} />}
           </div>
         )}
 
@@ -870,7 +1002,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                 onClick={() => triggerExplain({ resetChat: !conversationId })}
               >
                 <RefreshCcw size={13} />
-                <span>Erneut versuchen</span>
+                <span>{tr('Erneut versuchen', 'Try again')}</span>
               </button>
             </div>
           </div>
@@ -884,9 +1016,16 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
             <button
               type="button"
               className="ai-coach-chip"
-              onClick={() => handleQuickChip('Welche konkrete Merkregel nehme ich daraus mit?')}
+              onClick={() =>
+                handleQuickChip(
+                  tr(
+                    'Welche konkrete Merkregel nehme ich daraus mit?',
+                    'What concrete rule of thumb should I remember from this?',
+                  ),
+                )
+              }
             >
-              Merkregel
+              {tr('Merkregel', 'Rule of thumb')}
             </button>
             <button
               type="button"
@@ -894,27 +1033,33 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
               onClick={() =>
                 handleQuickChip(
                   bestMoveDisplaySan
-                    ? `Was ist die Hauptidee hinter ${bestMoveDisplaySan} in 2 Zügen?`
-                    : 'Was wäre der beste Plan in den nächsten 2–3 Zügen?',
+                    ? tr(
+                        `Was ist die Hauptidee hinter ${bestMoveDisplaySan} in 2 Zügen?`,
+                        `What is the main idea behind ${bestMoveDisplaySan} in 2 moves?`,
+                      )
+                    : tr(
+                        'Was wäre der beste Plan in den nächsten 2–3 Zügen?',
+                        'What is the cleanest 2–3 move plan here?',
+                      ),
                 )
               }
             >
-              Hauptidee
+              {tr('Hauptidee', 'Main idea')}
             </button>
             <button
               type="button"
               className="ai-coach-chip"
               onClick={() => triggerExplain({ resetChat: true })}
-              title={`Mit ${modelFamily === 'neon' ? 'Neon' : 'Hydrogen'} neu generieren`}
+              title={tr(`Mit ${modelFamily === 'neon' ? 'Neon' : 'Hydrogen'} neu generieren`, `Re-run with ${modelFamily === 'neon' ? 'Neon' : 'Hydrogen'}`)}
             >
               <RefreshCcw size={11} />
-              <span>Neu erklären</span>
+              <span>{tr('Neu erklären', 'Re-explain')}</span>
             </button>
           </div>
           <form className="ai-coach-followup" onSubmit={handleFollowUpSubmit}>
             <input
               type="text"
-              placeholder="Nachfragen (z. B. Warum schadet der Doppelbauer?)"
+              placeholder={tr('Nachfragen (z. B. Warum schadet der Doppelbauer?)', 'Ask a follow-up (e.g. Why is the doubled pawn weak?)')}
               value={followUpInput}
               onChange={(e) => setFollowUpInput(e.target.value)}
             />
@@ -922,7 +1067,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
               type="submit"
               className="btn-primary btn-sm"
               disabled={!followUpInput.trim()}
-              title="Nachfrage senden"
+              title={tr('Nachfrage senden', 'Send question')}
             >
               <Send size={14} />
             </button>

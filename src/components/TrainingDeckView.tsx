@@ -31,6 +31,7 @@ import { capturedMaterial, capturedMaterialAfterLine } from '../utils/boardPrese
 import { principalVariationSan } from '../utils/reviewPresentation';
 import { sounds } from '../utils/sound';
 import { MISSED_IDEA_LABELS } from '../utils/moveInsights';
+import { colorLabel, turnToMoveLabel, sideMovesLabel, useI18n } from '../utils/i18n';
 import {
   buildTrainingCards,
   describeTrainingCard,
@@ -85,6 +86,36 @@ const SOLVED_STORAGE_KEY = 'personal-chess-analyzer-solved-training-cards';
 const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 const MAX_SESSION_CARDS = 25;
 
+const MISSION_LABELS_EN: Record<TrainingMissionFilter, string> = {
+  all: 'All Motifs',
+  mate: 'Mate',
+  tactic: 'Tactics',
+  defense: 'Defense',
+  positional: 'Positional',
+};
+
+const PHASE_LABELS_EN: Record<TrainingPhaseFilter, string> = {
+  all: 'All Phases',
+  opening: 'Opening',
+  middlegame: 'Middlegame',
+  endgame: 'Endgame',
+};
+
+const QUALITY_LABELS_EN: Record<TrainingQuality, { label: string; singular: string }> = {
+  blunder: { label: 'Blunders', singular: 'Blunder' },
+  mistake: { label: 'Mistakes', singular: 'Mistake' },
+  inaccuracy: { label: 'Inaccuracies', singular: 'Inaccuracy' },
+  miss: { label: 'Missed Wins', singular: 'Missed Win' },
+};
+
+const IDEA_LABELS_EN: Record<string, string> = {
+  mate: 'Missed mate',
+  capture: 'Winning capture',
+  fork: 'Missed fork',
+  check: 'Strong check',
+  quiet: 'Positional improvement',
+};
+
 export const TrainingDeckView: React.FC<TrainingDeckViewProps> = props => {
   const [syncRevision, setSyncRevision] = useState(0);
 
@@ -113,6 +144,7 @@ const FilteredTrainingDeck: React.FC<TrainingDeckViewProps> = ({
   onClearFilter,
   onOpenGameAt,
 }) => {
+  const { isEn, lang, tr } = useI18n();
   const [qualities, setQualities] = useState<TrainingQuality[]>(() =>
     openingFocus ? TRAINING_QUALITY_OPTIONS.map(option => option.quality) : loadTrainingQualities(targetPlayer),
   );
@@ -231,22 +263,24 @@ const FilteredTrainingDeck: React.FC<TrainingDeckViewProps> = ({
 
   const filterBadgeParts: string[] = [];
   if (!hasExternalFilter) {
-    filterBadgeParts.push(effectiveFocusMode === 'clear' ? 'Klar' : 'Alle');
-    if (effectiveMission !== 'all') filterBadgeParts.push(TRAINING_MISSION_LABELS[effectiveMission]);
-    if (effectivePhase !== 'all') filterBadgeParts.push(TRAINING_PHASE_LABELS[effectivePhase]);
+    filterBadgeParts.push(effectiveFocusMode === 'clear' ? tr('Klar', 'Clear') : tr('Alle', 'All'));
+    if (effectiveMission !== 'all') filterBadgeParts.push(isEn ? MISSION_LABELS_EN[effectiveMission] : TRAINING_MISSION_LABELS[effectiveMission]);
+    if (effectivePhase !== 'all') filterBadgeParts.push(isEn ? PHASE_LABELS_EN[effectivePhase] : TRAINING_PHASE_LABELS[effectivePhase]);
   }
   const filterButtonLabel =
-    filterBadgeParts.length > 0 ? `Filter · ${filterBadgeParts.join(' · ')}` : `Fehlerarten (${qualities.length})`;
+    filterBadgeParts.length > 0
+      ? `Filter · ${filterBadgeParts.join(' · ')}`
+      : `${tr('Fehlerarten', 'Categories')} (${qualities.length})`;
 
   return (
     <div className="training-deck-view">
       <div className="training-deck-topbar">
         <div className="training-deck-topbar-title">
           <h2>
-            <Shuffle size={18} color="#81b64c" /> Fehlerkarten
+            <Shuffle size={18} color="#81b64c" /> {tr('Fehlerkarten', 'Mistake Cards')}
           </h2>
           <span className="training-deck-topbar-count">
-            {cards.length} {effectiveFocusMode === 'clear' && !hasExternalFilter ? 'klare' : 'im Deck'}
+            {cards.length} {effectiveFocusMode === 'clear' && !hasExternalFilter ? tr('klare', 'clear') : tr('im Deck', 'in deck')}
           </span>
         </div>
 
@@ -268,20 +302,20 @@ const FilteredTrainingDeck: React.FC<TrainingDeckViewProps> = ({
         <div className="training-deck-diagnostic-filter">
           <Target size={14} />
           <span>
-            Trainingsfilter:{' '}
+            {tr('Trainingsfilter:', 'Training Filter:')}{' '}
             {[
-              motifFilter ? MISSED_IDEA_LABELS[motifFilter] : null,
+              motifFilter ? (isEn ? (IDEA_LABELS_EN[motifFilter] || MISSED_IDEA_LABELS[motifFilter]) : MISSED_IDEA_LABELS[motifFilter]) : null,
               openingFilter,
               openingFocus
-                ? `${openingFocus.name} · mit ${openingFocus.color === 'w' ? 'Weiß' : 'Schwarz'} · eigene Züge 1–${openingWindowMoves}`
+                ? `${openingFocus.name} · ${tr('mit', 'as')} ${colorLabel(openingFocus.color)} · ${tr('eigene Züge', 'own moves')} 1–${openingWindowMoves}`
                 : null,
-              statisticsFilter ? statisticsFilterLabel(statisticsFilter) : null,
+              statisticsFilter ? statisticsFilterLabel(statisticsFilter, lang) : null,
             ]
               .filter(Boolean)
               .join(' · ')}
           </span>
           <button className="btn-secondary" onClick={onClearFilter}>
-            <X size={12} /> Filter entfernen
+            <X size={12} /> {tr('Filter entfernen', 'Clear filter')}
           </button>
         </div>
       )}
@@ -323,12 +357,12 @@ const FilteredTrainingDeck: React.FC<TrainingDeckViewProps> = ({
           <div
             className="collapsible-sheet"
             role="dialog"
-            aria-label="Filter und Einstellungen für Fehlerkarten"
+            aria-label={tr('Filter und Einstellungen für Fehlerkarten', 'Filter and settings for mistake cards')}
             onClick={e => e.stopPropagation()}
           >
             <div className="collapsible-sheet-header">
-              <strong>Fehlerkarten filtern &amp; anpassen</strong>
-              <button type="button" className="btn-icon" aria-label="Dialog schließen" onClick={() => setFiltersOpen(false)}>
+              <strong>{tr('Fehlerkarten filtern & anpassen', 'Filter & Customize Mistake Cards')}</strong>
+              <button type="button" className="btn-icon" aria-label={tr('Dialog schließen', 'Close dialog')} onClick={() => setFiltersOpen(false)}>
                 <X size={18} />
               </button>
             </div>
@@ -336,12 +370,15 @@ const FilteredTrainingDeck: React.FC<TrainingDeckViewProps> = ({
               <div className="training-filter-drawer-content">
                 {hasExternalFilter && (
                   <p className="training-filter-external-note">
-                    Hinweis: Ein Diagnose- oder Eröffnungsfilter ist aktiv. Fokus, Motiv und Phase werden daher vorübergehend auf „Alle“ gestellt.
+                    {tr(
+                      'Hinweis: Ein Diagnose- oder Eröffnungsfilter ist aktiv. Fokus, Motiv und Phase werden daher vorübergehend auf „Alle“ gestellt.',
+                      'Note: A diagnostics or opening filter is active. Focus, motif, and phase are temporarily set to "All".',
+                    )}
                   </p>
                 )}
 
                 <div className="training-filter-section">
-                  <span className="training-filter-label">Auswahlqualität</span>
+                  <span className="training-filter-label">{tr('Auswahlqualität', 'Card Scope')}</span>
                   <div className="training-focus-grid">
                     <button
                       type="button"
@@ -350,10 +387,10 @@ const FilteredTrainingDeck: React.FC<TrainingDeckViewProps> = ({
                       onClick={() => updatePrefs({ focusMode: 'clear' })}
                     >
                       <div className="training-focus-card-head">
-                        <strong>Klare Fehler</strong>
+                        <strong>{tr('Klare Fehler', 'Clear Mistakes')}</strong>
                         <small>{clearModeCardsCount}</small>
                       </div>
-                      <span>Blendet schon verlorene (-5) &amp; vorentschiedene Partiestände aus.</span>
+                      <span>{tr('Blendet schon verlorene (-5) & vorentschiedene Partiestände aus.', 'Hides already lost (-5) and decided positions.')}</span>
                     </button>
                     <button
                       type="button"
@@ -362,16 +399,16 @@ const FilteredTrainingDeck: React.FC<TrainingDeckViewProps> = ({
                       onClick={() => updatePrefs({ focusMode: 'all' })}
                     >
                       <div className="training-focus-card-head">
-                        <strong>Alle Fehler</strong>
+                        <strong>{tr('Alle Fehler', 'All Mistakes')}</strong>
                         <small>{allModeCardsCount}</small>
                       </div>
-                      <span>Alle analysierten Fehler inklusive schwieriger Grenzfälle.</span>
+                      <span>{tr('Alle analysierten Fehler inklusive schwieriger Grenzfälle.', 'All analyzed errors including tricky borderline positions.')}</span>
                     </button>
                   </div>
                 </div>
 
                 <div className="training-filter-section">
-                  <span className="training-filter-label">Aufgabentyp</span>
+                  <span className="training-filter-label">{tr('Aufgabentyp', 'Task Type')}</span>
                   <div className="training-chip-row">
                     {(['all', 'mate', 'tactic', 'defense', 'positional'] as TrainingMissionFilter[]).map(mission => {
                       const count =
@@ -386,7 +423,7 @@ const FilteredTrainingDeck: React.FC<TrainingDeckViewProps> = ({
                           className={`training-chip-btn ${effectiveMission === mission ? 'active' : ''}`}
                           onClick={() => updatePrefs({ mission })}
                         >
-                          <span>{TRAINING_MISSION_LABELS[mission]}</span>
+                          <span>{isEn ? MISSION_LABELS_EN[mission] : TRAINING_MISSION_LABELS[mission]}</span>
                           <small>{count}</small>
                         </button>
                       );
@@ -395,7 +432,7 @@ const FilteredTrainingDeck: React.FC<TrainingDeckViewProps> = ({
                 </div>
 
                 <div className="training-filter-section">
-                  <span className="training-filter-label">Spielphase</span>
+                  <span className="training-filter-label">{tr('Spielphase', 'Game Phase')}</span>
                   <div className="training-chip-row">
                     {(['all', 'opening', 'middlegame', 'endgame'] as TrainingPhaseFilter[]).map(phase => {
                       const count =
@@ -410,7 +447,7 @@ const FilteredTrainingDeck: React.FC<TrainingDeckViewProps> = ({
                           className={`training-chip-btn ${effectivePhase === phase ? 'active' : ''}`}
                           onClick={() => updatePrefs({ phase })}
                         >
-                          <span>{TRAINING_PHASE_LABELS[phase]}</span>
+                          <span>{isEn ? PHASE_LABELS_EN[phase] : TRAINING_PHASE_LABELS[phase]}</span>
                           <small>{count}</small>
                         </button>
                       );
@@ -419,7 +456,7 @@ const FilteredTrainingDeck: React.FC<TrainingDeckViewProps> = ({
                 </div>
 
                 <fieldset className="training-quality-filters">
-                  <legend className="training-filter-label">Fehlerarten</legend>
+                  <legend className="training-filter-label">{tr('Fehlerarten', 'Move Categories')}</legend>
                   <div className="training-quality-options-grid">
                     {TRAINING_QUALITY_OPTIONS.map(option => (
                       <label
@@ -427,7 +464,7 @@ const FilteredTrainingDeck: React.FC<TrainingDeckViewProps> = ({
                         className="training-quality-option-card"
                         title={
                           option.quality === 'miss'
-                            ? 'Eigene Kategorie: Diese Züge zählen nicht zusätzlich als Patzer oder Fehler.'
+                            ? tr('Eigene Kategorie: Diese Züge zählen nicht zusätzlich als Patzer oder Fehler.', 'Separate category: not double-counted as mistakes or blunders.')
                             : undefined
                         }
                       >
@@ -436,7 +473,7 @@ const FilteredTrainingDeck: React.FC<TrainingDeckViewProps> = ({
                           checked={qualities.includes(option.quality)}
                           onChange={() => toggleQuality(option.quality)}
                         />
-                        <span>{option.label}</span>
+                        <span>{isEn ? QUALITY_LABELS_EN[option.quality].label : option.label}</span>
                         <small>{nonIgnoredCards.filter(card => matchesTrainingQuality(card.move, option.quality)).length}</small>
                       </label>
                     ))}
@@ -449,7 +486,7 @@ const FilteredTrainingDeck: React.FC<TrainingDeckViewProps> = ({
                     checked={prefs.autoAdvance}
                     onChange={e => updatePrefs({ autoAdvance: e.target.checked })}
                   />
-                  <span>Nach richtiger Lösung automatisch zur nächsten Karte</span>
+                  <span>{tr('Nach richtiger Lösung automatisch zur nächsten Karte', 'Auto-advance after solving correctly')}</span>
                 </label>
 
                 <div className="training-filter-drawer-footer">
@@ -468,7 +505,7 @@ const FilteredTrainingDeck: React.FC<TrainingDeckViewProps> = ({
                       disabled={cards.length === 0}
                     >
                       <RotateCcw size={14} />
-                      <span>Fortschritt zurücksetzen</span>
+                      <span>{tr('Fortschritt zurücksetzen', 'Reset progress')}</span>
                     </button>
                     {ignoredKeysList.length > 0 && (
                       <button
@@ -477,12 +514,12 @@ const FilteredTrainingDeck: React.FC<TrainingDeckViewProps> = ({
                         onClick={handleRestoreAllIgnored}
                       >
                         <Eye size={14} />
-                        <span>Ignorierte wiederherstellen ({ignoredKeysList.length})</span>
+                        <span>{tr('Ignorierte wiederherstellen', 'Restore ignored')} ({ignoredKeysList.length})</span>
                       </button>
                     )}
                   </div>
                   <button type="button" className="btn-primary btn-sm" onClick={() => setFiltersOpen(false)}>
-                    Fertig
+                    {tr('Fertig', 'Done')}
                   </button>
                 </div>
               </div>
@@ -533,6 +570,7 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
   onUnignoreCard,
   onRestoreAllIgnored,
 }) => {
+  const { isEn, lang, tr } = useI18n();
   const storageProblem = useStorageProblem();
   const [store, setStore] = useState<ReviewStore>(() => loadReviews(targetPlayer));
   const [voluntary, setVoluntary] = useState(false);
@@ -628,7 +666,7 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
   }, [cards, store]);
 
   const currentCard = cards.find(card => card.key === currentKey) || null;
-  const briefing = useMemo(() => (currentCard ? describeTrainingCard(currentCard) : null), [currentCard]);
+  const briefing = useMemo(() => (currentCard ? describeTrainingCard(currentCard, lang) : null), [currentCard, lang]);
 
   const activePlaybackLine = useMemo(() => {
     if (!currentCard || !briefing || !playbackTarget) return [];
@@ -888,7 +926,7 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
     helpedRef.current = false;
     attemptGenRef.current += 1;
     const removedKey = currentCard.key;
-    const label = `Zug ${currentCard.move.moveNumber} (${briefing.playedSan})`;
+    const label = `${tr('Zug', 'Move')} ${currentCard.move.moveNumber} (${briefing.playedSan})`;
     setSessionCards(prev => prev.filter(card => card.key !== removedKey));
     sessionQuoteRef.current = Math.max(0, sessionQuoteRef.current - 1);
     setCurrentKey(null);
@@ -969,8 +1007,8 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
       const reason =
         failedAttempts > 0
           ? judgement.verdict.kind === 'accepted'
-            ? `Im 2. Versuch gelöst! ${judgement.verdict.reason}`
-            : 'Im 2. Versuch gelöst!'
+            ? tr(`Im 2. Versuch gelöst! ${judgement.verdict.reason}`, `Solved on 2nd attempt! ${judgement.verdict.reason}`)
+            : tr('Im 2. Versuch gelöst!', 'Solved on 2nd attempt!')
           : judgement.verdict.kind === 'accepted'
             ? judgement.verdict.reason
             : null;
@@ -1043,7 +1081,10 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
       setFeedback('retry');
       setAttemptRefutationPv(briefing.playedRefutationUci);
       setJudgementReason(
-        `Das war dein Partiezug (${briefing.playedSan}). Der Pfeil zeigt den stärksten Gegenzug — probiere eine andere Idee.`,
+        tr(
+          `Das war dein Partiezug (${briefing.playedSan}). Der Pfeil zeigt den stärksten Gegenzug — probiere eine andere Idee.`,
+          `That was your game move (${briefing.playedSan}). The arrow shows the strongest refutation — try another idea.`,
+        ),
       );
       sounds.playBlunder();
       showAutoRefutation(afterUserFen, briefing.playedRefutationUci[1], undefined);
@@ -1108,17 +1149,19 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
       return (
         <div className="training-deck-empty">
           <Target size={52} color="#81b64c" />
-          <h2>Keine klaren Fehler in diesem Filter</h2>
+          <h2>{tr('Keine klaren Fehler in diesem Filter', 'No clear mistakes in this filter')}</h2>
           <p>
-            Im Modus „Klare Fehler“ wurden vorentschiedene oder bereits verlorene Stellungen ausgeblendet. Im Gesamtdeck gibt es{' '}
-            {allModeCardsCount} passende Karten.
+            {tr(
+              `Im Modus „Klare Fehler“ wurden vorentschiedene oder bereits verlorene Stellungen ausgeblendet. Im Gesamtdeck gibt es ${allModeCardsCount} passende Karten.`,
+              `"Clear Mistakes" mode hides already lost and decided positions. ${allModeCardsCount} matching cards are available in the full deck.`,
+            )}
           </p>
           <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap' }}>
             <button type="button" className="btn-primary" onClick={onSwitchToAllFocus}>
-              Alle Fehler anzeigen ({allModeCardsCount})
+              {tr(`Alle Fehler anzeigen (${allModeCardsCount})`, `Show all mistakes (${allModeCardsCount})`)}
             </button>
             <button type="button" className="btn-secondary" onClick={onOpenFilters}>
-              <SlidersHorizontal size={15} /> Filter anpassen
+              <SlidersHorizontal size={15} /> {tr('Filter anpassen', 'Adjust filters')}
             </button>
           </div>
         </div>
@@ -1130,44 +1173,44 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
           <Target size={52} color="#81b64c" />
           <h2>
             {!hasSelection
-              ? 'Wähle mindestens eine Fehlerart'
+              ? tr('Wähle mindestens eine Fehlerart', 'Select at least one error category')
               : ignoredInScopeCount > 0 && allModeCardsCount === 0
-                ? 'Alle passenden Karten ausgeblendet'
-                : 'Keine Karten für diese Filter'}
+                ? tr('Alle passenden Karten ausgeblendet', 'All matching cards are hidden')
+                : tr('Keine Karten für diese Filter', 'No cards match these filters')}
           </h2>
           <p>
             {!hasSelection
-              ? 'Öffne die Filtereinstellungen oben, um deine Trainingsrunde zusammenzustellen.'
+              ? tr('Öffne die Filtereinstellungen oben, um deine Trainingsrunde zusammenzustellen.', 'Open the filter settings above to build your training session.')
               : ignoredInScopeCount > 0 && allModeCardsCount === 0
-                ? `Du hast ${ignoredInScopeCount} Karte${ignoredInScopeCount === 1 ? '' : 'n'} in dieser Auswahl ignoriert.`
-                : 'Passe Motiv, Spielphase oder Fehlerarten im Filter-Menü an.'}
+                ? tr(`Du hast ${ignoredInScopeCount} Karte${ignoredInScopeCount === 1 ? '' : 'n'} in dieser Auswahl ignoriert.`, `You hid ${ignoredInScopeCount} card${ignoredInScopeCount === 1 ? '' : 's'} in this selection.`)
+                : tr('Passe Motiv, Spielphase oder Fehlerarten im Filter-Menü an.', 'Adjust motif, game phase, or move categories in the filter menu.')}
           </p>
           <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap' }}>
             {ignoredInScopeCount > 0 && allModeCardsCount === 0 && (
               <button type="button" className="btn-primary" onClick={onRestoreAllIgnored}>
-                <Eye size={15} /> Ignorierte wiederherstellen ({ignoredInScopeCount})
+                <Eye size={15} /> {tr(`Ignorierte wiederherstellen (${ignoredInScopeCount})`, `Restore hidden (${ignoredInScopeCount})`)}
               </button>
             )}
             <button type="button" className="btn-secondary" onClick={onResetSubFilters}>
-              Motiv/Phase zurücksetzen
+              {tr('Motiv/Phase zurücksetzen', 'Reset motif/phase')}
             </button>
             <button type="button" className="btn-secondary" onClick={onOpenFilters}>
-              <SlidersHorizontal size={15} /> Filter öffnen
+              <SlidersHorizontal size={15} /> {tr('Filter öffnen', 'Open filters')}
             </button>
           </div>
         </div>
       );
     }
     if (motifFilter || openingFilter) {
-      const filterText = [motifFilter ? MISSED_IDEA_LABELS[motifFilter] : null, openingFilter].filter(Boolean).join(' · ');
+      const filterText = [motifFilter ? (isEn ? (IDEA_LABELS_EN[motifFilter] || MISSED_IDEA_LABELS[motifFilter]) : MISSED_IDEA_LABELS[motifFilter]) : null, openingFilter].filter(Boolean).join(' · ');
       return (
         <div className="training-deck-empty">
           <Target size={52} color="#81b64c" />
-          <h2>Keine Karten für diesen Filter</h2>
-          <p>Für {filterText || 'den gewählten Filter'} existiert keine eigene Trainingskarte.</p>
+          <h2>{tr('Keine Karten für diesen Filter', 'No cards for this filter')}</h2>
+          <p>{tr(`Für ${filterText || 'den gewählten Filter'} existiert keine eigene Trainingskarte.`, `No training cards found for ${filterText || 'the selected filter'}.`)}</p>
           <button className="btn-secondary" onClick={onClearFilter} style={{ marginTop: '10px' }}>
             <X size={14} />
-            <span>Filter entfernen</span>
+            <span>{tr('Filter entfernen', 'Clear filter')}</span>
           </button>
         </div>
       );
@@ -1175,10 +1218,12 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
     return (
       <div className="training-deck-empty">
         <Target size={52} color="#81b64c" />
-        <h2>Noch keine Trainingskarten</h2>
+        <h2>{tr('Noch keine Trainingskarten', 'No training cards yet')}</h2>
         <p>
-          Importiere und analysiere eigene Partien mit Ungenauigkeiten, Fehlern oder Patzern, damit hier dein persönliches
-          Fehlerdeck entsteht.
+          {tr(
+            'Importiere und analysiere eigene Partien mit Ungenauigkeiten, Fehlern oder Patzern, damit hier dein persönliches Fehlerdeck entsteht.',
+            'Import and analyze your games containing inaccuracies, mistakes, or blunders to populate your spaced-repetition deck.',
+          )}
         </p>
       </div>
     );
@@ -1188,9 +1233,12 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
     return (
       <div className="training-deck-empty">
         <CheckCircle2 size={52} color="#81b64c" />
-        <h2>Sitzung abgeschlossen</h2>
+        <h2>{tr('Sitzung abgeschlossen', 'Session Complete')}</h2>
         <p>
-          {answeredCount} von {sessionQuoteRef.current} Karten in dieser Sitzung bearbeitet. Weitere Übung startest du bewusst.
+          {tr(
+            `${answeredCount} von ${sessionQuoteRef.current} Karten in dieser Sitzung bearbeitet. Weitere Übung startest du bewusst.`,
+            `Completed ${answeredCount} of ${sessionQuoteRef.current} cards in this session. Start another round whenever you are ready.`,
+          )}
         </p>
         <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap' }}>
           <button
@@ -1202,7 +1250,7 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
             }}
           >
             <Play size={16} />
-            Nochmal üben
+            {tr('Nochmal üben', 'Practice again')}
           </button>
         </div>
       </div>
@@ -1211,15 +1259,17 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
 
   if (!currentCard || !briefing) {
     const nextDueText = Number.isFinite(deckStats.nextDueAt)
-      ? new Date(deckStats.nextDueAt).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' })
+      ? new Date(deckStats.nextDueAt).toLocaleDateString(isEn ? 'en-US' : 'de-DE', { day: '2-digit', month: '2-digit' })
       : null;
     return (
       <div className="training-deck-empty">
         <CheckCircle2 size={52} color="#81b64c" />
-        <h2>Nichts fällig</h2>
+        <h2>{tr('Nichts fällig', 'Nothing due')}</h2>
         <p>
-          {cards.length} Situationen im ausgewählten Deck — {deckStats.mastered} gemeistert.
-          {nextDueText ? ` Nächste Wiederholung: ${nextDueText}.` : ' Alle Karten im 30-Tage-Rhythmus.'}
+          {tr(
+            `${cards.length} Situationen im ausgewählten Deck — ${deckStats.mastered} gemeistert.${nextDueText ? ` Nächste Wiederholung: ${nextDueText}.` : ' Alle Karten im 30-Tage-Rhythmus.'}`,
+            `${cards.length} situations in selected deck — ${deckStats.mastered} mastered.${nextDueText ? ` Next review: ${nextDueText}.` : ' All cards on 30-day intervals.'}`,
+          )}
         </p>
         <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap' }}>
           <button
@@ -1231,11 +1281,11 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
             }}
           >
             <Play size={16} />
-            Trotzdem üben
+            {tr('Trotzdem üben', 'Practice anyway')}
           </button>
           <button className="btn-secondary" onClick={resetDeckProgress}>
             <RotateCcw size={16} />
-            Karten zurücksetzen
+            {tr('Karten zurücksetzen', 'Reset deck')}
           </button>
         </div>
       </div>
@@ -1297,28 +1347,31 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
   const turnColor: 'w' | 'b' = playback.active
     ? (displayFen.split(' ')[1] === 'b' ? 'b' : 'w')
     : move.color;
-  const turnText = turnColor === 'w' ? 'Weiß am Zug' : 'Schwarz am Zug';
-  const qualitySingular =
-    TRAINING_QUALITY_OPTIONS.find(option => option.quality === moveCategory(move))?.singular || 'Fehler';
+  const turnText = turnToMoveLabel(turnColor);
+  const qualityCat = moveCategory(move);
+  const qualityOpt = TRAINING_QUALITY_OPTIONS.find(option => option.quality === qualityCat);
+  const qualitySingular = isEn
+    ? (qualityOpt ? QUALITY_LABELS_EN[qualityOpt.quality].singular : 'Mistake')
+    : (qualityOpt?.singular || 'Fehler');
 
   const headline = checking
-    ? 'Engine prüft deinen Zug …'
+    ? tr('Engine prüft deinen Zug …', 'Engine is evaluating your move…')
     : feedback === 'correct'
-      ? 'Gelöst!'
+      ? tr('Gelöst!', 'Solved!')
       : feedback === 'solid'
-        ? 'Solider Zug — geht noch stärker!'
+        ? tr('Solider Zug — geht noch stärker!', 'Solid move — can you find an even stronger one?')
         : feedback === 'wrong'
           ? viewingRefutation && opponentReplyMove?.san
-            ? `Gegner droht: ${opponentReplyMove.san} (besser: ${briefing.bestSan})`
-            : `Besser war ${briefing.bestSan}`
+            ? tr(`Gegner droht: ${opponentReplyMove.san} (besser: ${briefing.bestSan})`, `Opponent threatens: ${opponentReplyMove.san} (better: ${briefing.bestSan})`)
+            : tr(`Besser war ${briefing.bestSan}`, `${briefing.bestSan} was better`)
           : feedback === 'revealed'
-            ? `Lösung: ${briefing.bestSan}`
+            ? tr(`Lösung: ${briefing.bestSan}`, `Solution: ${briefing.bestSan}`)
             : feedback === 'uncertain'
-              ? 'Prüfung nicht eindeutig'
+              ? tr('Prüfung nicht eindeutig', 'Evaluation inconclusive')
               : feedback === 'retry'
                 ? viewingRefutation && opponentReplyMove?.san
-                  ? `Gegner droht: ${opponentReplyMove.san}`
-                  : `Noch 1 Versuch — ${briefing.prompt}`
+                  ? tr(`Gegner droht: ${opponentReplyMove.san}`, `Opponent threatens: ${opponentReplyMove.san}`)
+                  : `${tr('Noch 1 Versuch —', '1 more try —')} ${briefing.prompt}`
                 : briefing.prompt;
 
   const isRefutationRetry = feedback === 'retry' && viewingRefutation;
@@ -1331,7 +1384,7 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
 
   const pvStripNode =
     playback.active && activePlaybackSanMoves.length > 0 ? (
-      <div className="training-pv-strip" aria-label="Variante">
+      <div className="training-pv-strip" aria-label={tr('Variante', 'Variation')}>
         {activePlaybackSanMoves.map((san, idx) => (
           <span key={`${san}-${idx}`} className={idx + 1 === playback.ply ? 'is-current' : ''}>
             {san}
@@ -1344,15 +1397,15 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
     <>
       {undoIgnored && (
         <div className="training-undo-bar">
-          <span>{undoIgnored.label} ausgeblendet.</span>
+          <span>{undoIgnored.label} {tr('ausgeblendet.', 'hidden.')}</span>
           <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
             <button type="button" className="btn-secondary btn-sm" onClick={handleUndoIgnore}>
-              Rückgängig
+              {tr('Rückgängig', 'Undo')}
             </button>
             <button
               type="button"
               className="btn-icon"
-              aria-label="Hinweis schließen"
+              aria-label={tr('Hinweis schließen', 'Dismiss')}
               onClick={() => setUndoIgnored(null)}
             >
               <X size={14} />
@@ -1366,7 +1419,7 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
           <div className="board-player-row training-deck-player-top">
             <div className="board-player-label">
               <strong>{opponentName}</strong>
-              <span>{currentCard.game.openingName || currentCard.game.eco || 'Stellung'}</span>
+              <span>{currentCard.game.openingName || currentCard.game.eco || tr('Stellung', 'Position')}</span>
             </div>
             <CapturedPieces
               color={topColor}
@@ -1391,7 +1444,7 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
               <strong>{playerLabel}</strong>
               <span className={`turn-indicator-pill is-compact ${move.color === 'w' ? 'is-white' : 'is-black'}`}>
                 <i className="turn-indicator-swatch" aria-hidden="true" />
-                {move.color === 'w' ? 'Weiß zieht' : 'Schwarz zieht'}
+                {sideMovesLabel(move.color)}
               </span>
             </div>
             <CapturedPieces
@@ -1406,8 +1459,8 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
           <div className="training-deck-progress-block">
             <div className="training-deck-status-row">
               <div className="training-deck-count">
-                Runde {sessionDone}/{sessionTotal}
-                <span className="training-deck-count-sub"> · {deckStats.mastered}/{cards.length} gemeistert</span>
+                {tr('Runde', 'Round')} {sessionDone}/{sessionTotal}
+                <span className="training-deck-count-sub"> · {deckStats.mastered}/{cards.length} {tr('gemeistert', 'mastered')}</span>
               </div>
               <div className="training-deck-badges">
                 <span className={`training-stance-pill tone-${briefing.stanceTone}`}>{briefing.stanceLabel}</span>
@@ -1417,7 +1470,7 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
             <div
               className="training-deck-progress-track"
               role="progressbar"
-              aria-label="Sitzungsfortschritt"
+              aria-label={tr('Sitzungsfortschritt', 'Session progress')}
               aria-valuenow={sessionDone}
               aria-valuemin={0}
               aria-valuemax={sessionTotal}
@@ -1429,11 +1482,11 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
           <div className="training-deck-meta">
             <div className="training-deck-context-row">
               <span className="training-deck-context-text">
-                Zug {move.moveNumber} · {briefing.phaseLabel}
+                {tr('Zug', 'Move')} {move.moveNumber} · {briefing.phaseLabel}
                 {briefing.previousMove && (
                   <>
                     {' '}
-                    · Gegner: <strong>{briefing.previousMove.san}</strong>
+                    · {tr('Gegner:', 'Opponent:')} <strong>{briefing.previousMove.san}</strong>
                   </>
                 )}
               </span>
@@ -1442,8 +1495,8 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
                   <button
                     type="button"
                     className="training-icon-pill"
-                    title="Letzten Gegnerzug nochmal animieren"
-                    aria-label="Letzten Gegnerzug nochmal animieren"
+                    title={tr('Letzten Gegnerzug nochmal animieren', 'Replay opponent last move')}
+                    aria-label={tr('Letzten Gegnerzug nochmal animieren', 'Replay opponent last move')}
                     onClick={() => setReplayNonce(n => n + 1)}
                     disabled={checking}
                   >
@@ -1455,8 +1508,8 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
                     <button
                       type="button"
                       className="training-icon-pill"
-                      title="Karte später in dieser Sitzung nochmal zeigen"
-                      aria-label="Karte später zeigen"
+                      title={tr('Karte später in dieser Sitzung nochmal zeigen', 'Show card again later in this session')}
+                      aria-label={tr('Karte später zeigen', 'Skip card for later')}
                       onClick={skipCard}
                       disabled={queue.length === 0 || checking}
                     >
@@ -1465,8 +1518,8 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
                     <button
                       type="button"
                       className="training-icon-pill"
-                      title="Karte dauerhaft ausblenden"
-                      aria-label="Karte ignorieren"
+                      title={tr('Karte dauerhaft ausblenden', 'Hide card permanently')}
+                      aria-label={tr('Karte ignorieren', 'Ignore card')}
                       onClick={ignoreCard}
                       disabled={checking}
                     >
@@ -1484,7 +1537,7 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
               <strong>{headline}</strong>
             </div>
             <span className="training-deck-played-sub">
-              In der Partie: {briefing.playedSan} ({qualitySingular})
+              {tr('In der Partie:', 'Played in game:')} {briefing.playedSan} ({qualitySingular})
             </span>
           </div>
 
@@ -1508,7 +1561,7 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
             <div className="training-feedback warn">
               <AlertCircle size={17} />
               <div className="training-feedback-body">
-                <span>{judgementReason || 'Noch nicht optimal. Probiere eine andere Fortsetzung.'}</span>
+                <span>{judgementReason || tr('Noch nicht optimal. Probiere eine andere Fortsetzung.', 'Not optimal yet. Try a different continuation.')}</span>
                 {pvStripNode}
                 {attemptRefutationPv.length > 1 && (
                   <button
@@ -1518,11 +1571,11 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
                   >
                     {playback.active && playbackTarget?.kind === 'attempt' ? (
                       <>
-                        <RotateCcw size={12} /> Zurück zur Aufgabe
+                        <RotateCcw size={12} /> {tr('Zurück zur Aufgabe', 'Back to puzzle')}
                       </>
                     ) : (
                       <>
-                        <Play size={12} /> Gegenzug abspielen
+                        <Play size={12} /> {tr('Gegenzug abspielen', 'Play refutation')}
                       </>
                     )}
                   </button>
@@ -1536,10 +1589,10 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
               <CheckCircle2 size={17} />
               <div className="training-feedback-body">
                 <span>
-                  {judgementReason || 'Richtig.'}{' '}
+                  {judgementReason || tr('Richtig.', 'Correct.')}{' '}
                   {storageProblem
-                    ? 'Lernstand noch nicht gespeichert.'
-                    : `Nächste Wiederholung: ${formatDueIn(store.reviews[currentCard.key])}.`}
+                    ? tr('Lernstand noch nicht gespeichert.', 'Progress not yet saved.')
+                    : `${tr('Nächste Wiederholung:', 'Next review:')} ${formatDueIn(store.reviews[currentCard.key])}.`}
                 </span>
                 {pvStripNode}
                 {briefing.postMoveSummary && <p className="training-explain-text">{briefing.postMoveSummary}</p>}
@@ -1551,7 +1604,7 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
             <div className="training-feedback failure">
               <AlertCircle size={17} />
               <div className="training-feedback-body">
-                <span>{judgementReason || 'Nicht optimal. Die Karte bleibt im Stapel und kommt später wieder.'}</span>
+                <span>{judgementReason || tr('Nicht optimal. Die Karte bleibt im Stapel und kommt später wieder.', 'Not optimal. This card stays in your queue for review.')}</span>
                 {pvStripNode}
                 {briefing.postMoveSummary && <p className="training-explain-text">{briefing.postMoveSummary}</p>}
               </div>
@@ -1562,7 +1615,7 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
             <div className="training-feedback info">
               <Info size={17} />
               <div className="training-feedback-body">
-                <span>Die Karte bleibt zur Wiederholung im Stapel.</span>
+                <span>{tr('Die Karte bleibt zur Wiederholung im Stapel.', 'Card kept in deck for future review.')}</span>
                 {pvStripNode}
                 {briefing.postMoveSummary && <p className="training-explain-text">{briefing.postMoveSummary}</p>}
               </div>
@@ -1573,7 +1626,7 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
             <div className="training-feedback uncertain">
               <AlertCircle size={17} />
               <div className="training-feedback-body">
-                <span>{judgementReason || 'Engine-Bewertung gerade nicht verfügbar.'} Der Versuch wird nicht gewertet.</span>
+                <span>{judgementReason || tr('Engine-Bewertung gerade nicht verfügbar.', 'Engine evaluation temporarily unavailable.')} {tr('Der Versuch wird nicht gewertet.', 'This attempt was not scored.')}</span>
               </div>
             </div>
           )}
@@ -1592,7 +1645,7 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
                   disabled={checking}
                 >
                   <RotateCcw size={14} />
-                  <span>2. Versuch</span>
+                  <span>{tr('2. Versuch', '2nd Try')}</span>
                 </button>
                 <button
                   type="button"
@@ -1601,7 +1654,7 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
                   disabled={checking}
                 >
                   <Eye size={14} />
-                  <span>Lösung</span>
+                  <span>{tr('Lösung', 'Solution')}</span>
                 </button>
               </>
             )}
@@ -1613,10 +1666,10 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
                   className="btn-secondary"
                   onClick={() => setConceptHintVisible(true)}
                   disabled={conceptHintVisible || checking}
-                  title="Gibt einen strategischen Denkanstoß ohne Intervall-Verlust"
+                  title={tr('Gibt einen strategischen Denkanstoß ohne Intervall-Verlust', 'Gives a strategic clue without interval penalty')}
                 >
                   <Lightbulb size={14} />
-                  <span>Tipp</span>
+                  <span>{tr('Tipp', 'Hint')}</span>
                 </button>
                 <button
                   type="button"
@@ -1626,10 +1679,10 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
                     setHintVisible(true);
                   }}
                   disabled={hintVisible || checking}
-                  title="Markiert die richtige Figur auf dem Brett"
+                  title={tr('Markiert die richtige Figur auf dem Brett', 'Highlights the piece to move on the board')}
                 >
                   <Target size={14} />
-                  <span>Figur</span>
+                  <span>{tr('Figur', 'Piece')}</span>
                 </button>
                 <button
                   type="button"
@@ -1638,7 +1691,7 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
                   disabled={checking}
                 >
                   <Eye size={14} />
-                  <span>Lösung</span>
+                  <span>{tr('Lösung', 'Solution')}</span>
                 </button>
               </>
             )}
@@ -1654,7 +1707,7 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
                   }}
                 >
                   <RotateCcw size={14} />
-                  <span>Erneut versuchen</span>
+                  <span>{tr('Erneut versuchen', 'Try again')}</span>
                 </button>
                 <button
                   type="button"
@@ -1663,7 +1716,7 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
                   disabled={queue.length === 0}
                 >
                   <SkipForward size={14} />
-                  <span>Später</span>
+                  <span>{tr('Später', 'Later')}</span>
                 </button>
               </>
             )}
@@ -1684,7 +1737,7 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
                       ) : (
                         <Play size={13} />
                       )}
-                      <span>Bestzug</span>
+                      <span>{tr('Bestzug', 'Best line')}</span>
                     </button>
                   )}
 
@@ -1701,7 +1754,7 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
                       ) : (
                         <Play size={13} />
                       )}
-                      <span>Partiezug</span>
+                      <span>{tr('Partiezug', 'Game line')}</span>
                     </button>
                   )}
 
@@ -1712,7 +1765,7 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
                       onClick={() => togglePlayback('attempt')}
                     >
                       {playbackTarget?.kind === 'attempt' && playback.playing ? <StopSquare size={13} /> : <Play size={13} />}
-                      <span>Versuch</span>
+                      <span>{tr('Versuch', 'Attempt')}</span>
                     </button>
                   )}
 
@@ -1727,7 +1780,7 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
                       }}
                     >
                       <ExternalLink size={13} />
-                      <span>Partie</span>
+                      <span>{tr('Partie', 'Game')}</span>
                     </button>
                   )}
                 </div>
@@ -1737,7 +1790,7 @@ const TrainingDeckSession: React.FC<TrainingDeckSessionProps> = ({
                   className="btn-primary training-deck-next-btn"
                   onClick={() => advance(feedback !== 'correct')}
                 >
-                  Nächste Karte
+                  {tr('Nächste Karte', 'Next Card')}
                 </button>
               </>
             )}

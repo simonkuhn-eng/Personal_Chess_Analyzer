@@ -22,6 +22,7 @@ import type {
 } from '../types/chess';
 import { MISSED_IDEA_LABELS } from '../utils/moveInsights';
 import { AnalysisList } from './AnalysisList';
+import { useI18n } from '../utils/i18n';
 
 interface DeepDiagnosticsPanelProps {
   diagnostics: DeepDiagnostics;
@@ -29,44 +30,62 @@ interface DeepDiagnosticsPanelProps {
   onTrainMotif: (idea: MissedIdea) => void;
 }
 
-const QUALITY_META: Array<{ key: CoreMoveQuality; label: string; color: string }> = [
-  { key: 'brilliant', label: 'Brillant', color: '#1fbfa6' },
-  { key: 'best', label: 'Bestzug', color: '#81b64c' },
-  { key: 'excellent', label: 'Exzellent', color: '#9ec970' },
-  { key: 'good', label: 'Gut', color: '#789862' },
-  { key: 'inaccuracy', label: 'Ungenauigkeit', color: '#f7c631' },
-  { key: 'mistake', label: 'Fehler', color: '#ffa34e' },
-  { key: 'blunder', label: 'Patzer', color: '#f13f35' },
-  { key: 'miss', label: 'Verpasste Chance', color: '#ff7767' },
+const QUALITY_META: Array<{ key: CoreMoveQuality; label: string; labelEn: string; color: string }> = [
+  { key: 'brilliant', label: 'Brillant', labelEn: 'Brilliant', color: '#1fbfa6' },
+  { key: 'best', label: 'Bestzug', labelEn: 'Best', color: '#81b64c' },
+  { key: 'excellent', label: 'Exzellent', labelEn: 'Excellent', color: '#9ec970' },
+  { key: 'good', label: 'Gut', labelEn: 'Good', color: '#789862' },
+  { key: 'inaccuracy', label: 'Ungenauigkeit', labelEn: 'Inaccuracy', color: '#f7c631' },
+  { key: 'mistake', label: 'Fehler', labelEn: 'Mistake', color: '#ffa34e' },
+  { key: 'blunder', label: 'Patzer', labelEn: 'Blunder', color: '#f13f35' },
+  { key: 'miss', label: 'Verpasste Chance', labelEn: 'Miss', color: '#ff7767' },
 ];
 
-const CLASSIFICATION_LABELS: Partial<Record<MoveQuality, { label: string; color: string }>> = {
-  blunder: { label: 'Patzer', color: '#f13f35' },
-  mistake: { label: 'Fehler', color: '#ffa34e' },
-  miss: { label: 'Verpasste Chance', color: '#ff7767' },
-  inaccuracy: { label: 'Ungenauigkeit', color: '#f7c631' },
+const CLASSIFICATION_LABELS: Partial<Record<MoveQuality, { label: string; labelEn: string; color: string }>> = {
+  blunder: { label: 'Patzer', labelEn: 'Blunder', color: '#f13f35' },
+  mistake: { label: 'Fehler', labelEn: 'Mistake', color: '#ffa34e' },
+  miss: { label: 'Verpasste Chance', labelEn: 'Miss', color: '#ff7767' },
+  inaccuracy: { label: 'Ungenauigkeit', labelEn: 'Inaccuracy', color: '#f7c631' },
 };
 
-const PHASE_LABELS: Record<NonNullable<TrainingRecommendation['targetPhase']>, string> = {
-  opening: 'Eröffnung',
-  middlegame: 'Mittelspiel',
-  endgame: 'Endspiel',
+const PHASE_LABELS: Record<NonNullable<TrainingRecommendation['targetPhase']>, { de: string; en: string }> = {
+  opening: { de: 'Eröffnung', en: 'Opening' },
+  middlegame: { de: 'Mittelspiel', en: 'Middlegame' },
+  endgame: { de: 'Endspiel', en: 'Endgame' },
 };
 
-const PRIORITY_STYLES: Record<TrainingRecommendation['priority'], { label: string; className: string }> = {
-  high: { label: 'Priorität Hoch', className: 'is-high' },
-  medium: { label: 'Fokus', className: 'is-medium' },
-  low: { label: 'Hinweis', className: 'is-low' },
+const PRIORITY_STYLES: Record<TrainingRecommendation['priority'], { label: string; labelEn: string; className: string }> = {
+  high: { label: 'Priorität Hoch', labelEn: 'High Priority', className: 'is-high' },
+  medium: { label: 'Fokus', labelEn: 'Focus', className: 'is-medium' },
+  low: { label: 'Hinweis', labelEn: 'Note', className: 'is-low' },
 };
 
-const formatNum = (val: number | null, suffix = ''): string =>
-  val === null ? '—' : `${val.toLocaleString('de-DE')}${suffix}`;
+const IDEA_LABELS_EN: Record<string, string> = {
+  mate: 'Missed mate',
+  capture: 'Winning capture',
+  fork: 'Missed fork',
+  check: 'Strong check',
+  quiet: 'Positional improvement',
+};
+
+const BUCKET_LABELS_EN: Record<string, string> = {
+  stronger: 'Stronger (+100+)',
+  equal: 'Even (±99)',
+  weaker: 'Lower-rated (-100+)',
+};
+
+const formatNum = (val: number | null, suffix = '', isEn = false): string =>
+  val === null ? '—' : `${val.toLocaleString(isEn ? 'en-US' : 'de-DE')}${suffix}`;
 
 export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
   diagnostics,
   onOpenGameAt,
   onTrainMotif,
 }) => {
+  const { isEn, tr } = useI18n();
+  const locale = isEn ? 'en-US' : 'de-DE';
+  const ideaLabel = (idea: MissedIdea) => (isEn ? (IDEA_LABELS_EN[idea] || MISSED_IDEA_LABELS[idea]) : MISSED_IDEA_LABELS[idea]);
+  const zoneLabel = (raw: string) => (isEn ? raw.replace(/^Züge\s+/i, 'Moves ').replace(/Züge/g, 'Moves') : raw);
   const {
     analyzedGames,
     totalDecisions,
@@ -91,21 +110,27 @@ export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
   const errDeltaPositive = formComparison.errorsPer100Delta <= 0;
 
   return (
-    <section className="deep-diagnostics-section" aria-label="Tiefen-Diagnostik">
+    <section className="deep-diagnostics-section" aria-label={tr('Tiefen-Diagnostik', 'Deep Diagnostics')}>
       {/* 1. Konkrete Trainings-Schwerpunkte */}
       <div className="deep-diag-card deep-diag-rec-card">
         <div className="deep-diag-header">
           <div>
             <h3>
               <Sparkles size={18} color="#d5a450" />
-              <span>Priorisierte Trainings-Empfehlungen</span>
+              <span>{tr('Priorisierte Trainings-Empfehlungen', 'Prioritized Training Focus')}</span>
             </h3>
-            <p>Konkrete Hebel aus {analyzedGames} analysierten Partien ({totalDecisions} eigene Entscheidungen)</p>
+            <p>{tr(
+              `Konkrete Hebel aus ${analyzedGames} analysierten Partien (${totalDecisions} eigene Entscheidungen)`,
+              `Actionable patterns across ${analyzedGames} analyzed games (${totalDecisions} player decisions)`,
+            )}</p>
           </div>
         </div>
         {recommendations.length === 0 ? (
           <p className="deep-diag-empty">
-            Noch keine klaren Fehler-Schwerpunkte erkannt. Analysiere weitere Partien, um datenbasierte Trainingsziele zu erhalten.
+            {tr(
+              'Noch keine klaren Fehler-Schwerpunkte erkannt. Analysiere weitere Partien, um datenbasierte Trainingsziele zu erhalten.',
+              'No clear recurring patterns yet. Analyze more games to unlock data-driven training priorities.',
+            )}
           </p>
         ) : (
           <div className="deep-diag-rec-grid">
@@ -116,9 +141,13 @@ export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
               return (
                 <article key={rec.id} className="deep-diag-rec-item">
                   <div className="deep-diag-rec-badges">
-                    <span className={`deep-diag-badge ${prio.className}`}>{prio.label}</span>
-                    {rec.targetPhase && <span className="deep-diag-badge is-neutral">{PHASE_LABELS[rec.targetPhase]}</span>}
-                    {rec.targetMotif && <span className="deep-diag-badge is-motif">{MISSED_IDEA_LABELS[rec.targetMotif]}</span>}
+                    <span className={`deep-diag-badge ${prio.className}`}>{isEn ? prio.labelEn : prio.label}</span>
+                    {rec.targetPhase && (
+                      <span className="deep-diag-badge is-neutral">
+                        {isEn ? PHASE_LABELS[rec.targetPhase].en : PHASE_LABELS[rec.targetPhase].de}
+                      </span>
+                    )}
+                    {rec.targetMotif && <span className="deep-diag-badge is-motif">{ideaLabel(rec.targetMotif)}</span>}
                   </div>
                   <h4>{rec.title}</h4>
                   <p className="deep-diag-rec-summary">{rec.summary}</p>
@@ -142,7 +171,7 @@ export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
                           onClick={() => onTrainMotif(rec.targetMotif!)}
                         >
                           <Target size={14} />
-                          <span>{canOpenSample ? `${MISSED_IDEA_LABELS[rec.targetMotif]} üben` : rec.actionLabel}</span>
+                          <span>{canOpenSample ? tr(`${ideaLabel(rec.targetMotif)} üben`, `Train ${ideaLabel(rec.targetMotif)}`) : rec.actionLabel}</span>
                         </button>
                       )}
                     </div>
@@ -159,10 +188,10 @@ export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
         <summary className="diag-accordion-summary">
           <span className="diag-accordion-title">
             <Activity size={17} color="#81b64c" />
-            <span>Formvergleich &amp; Zugqualität</span>
+            <span>{tr('Formvergleich & Zugqualität', 'Form Comparison & Move Quality')}</span>
           </span>
           <span className="diag-accordion-meta">
-            Ø {formComparison.recentAccuracy}% · {moveQuality.totalDecisions} Züge
+            {tr('Ø', 'Avg')} {formComparison.recentAccuracy}% · {moveQuality.totalDecisions} {tr('Züge', 'moves')}
           </span>
         </summary>
         <div className="diag-accordion-body">
@@ -172,43 +201,49 @@ export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
             <div>
               <h3>
                 {accDeltaPositive ? <TrendingUp size={18} color="#81b64c" /> : <TrendingDown size={18} color="#ff7767" />}
-                <span>Formvergleich · Letzte {formComparison.recentGames} vs. Gesamtpool</span>
+                <span>{tr(`Formvergleich · Letzte ${formComparison.recentGames} vs. Gesamtpool`, `Recent Form · Last ${formComparison.recentGames} vs. Overall`)}</span>
               </h3>
               <p>
                 {formComparison.overallGames <= 10
-                  ? `Aktuell umfasst dein Pool ${formComparison.overallGames} Partien (ab > 10 Partien trennen sich Form und Gesamt-Ø).`
-                  : `Letzte ${formComparison.recentGames} Partien chronologisch gegen alle ${formComparison.overallGames} Partien`}
+                  ? tr(
+                      `Aktuell umfasst dein Pool ${formComparison.overallGames} Partien (ab > 10 Partien trennen sich Form und Gesamt-Ø).`,
+                      `Your pool currently has ${formComparison.overallGames} games (recent form splits cleanly above 10 games).`,
+                    )
+                  : tr(
+                      `Letzte ${formComparison.recentGames} Partien chronologisch gegen alle ${formComparison.overallGames} Partien`,
+                      `Last ${formComparison.recentGames} chronological games vs. all ${formComparison.overallGames} games`,
+                    )}
               </p>
             </div>
           </div>
 
           <div className="deep-diag-form-grid">
             <div className="deep-diag-metric-box">
-              <span className="deep-diag-metric-label">Siegrate (beendet)</span>
+              <span className="deep-diag-metric-label">{tr('Siegrate (beendet)', 'Win Rate (finished)')}</span>
               <div className="deep-diag-metric-pair">
                 <strong>{formComparison.recentCompletedGames > 0 ? `${formComparison.recentWinRate} %` : '—'}</strong>
                 <small>
-                  Gesamt: {formComparison.overallCompletedGames > 0 ? `${formComparison.overallWinRate} %` : '—'}
+                  {tr('Gesamt', 'Overall')}: {formComparison.overallCompletedGames > 0 ? `${formComparison.overallWinRate} %` : '—'}
                 </small>
               </div>
             </div>
 
             <div className="deep-diag-metric-box">
-              <span className="deep-diag-metric-label">Ø Genauigkeit</span>
+              <span className="deep-diag-metric-label">{tr('Ø Genauigkeit', 'Avg Accuracy')}</span>
               <div className="deep-diag-metric-pair">
                 <strong>{formComparison.recentGames > 0 ? `${formComparison.recentAccuracy} %` : '—'}</strong>
-                <small>Gesamt: {formComparison.overallGames > 0 ? `${formComparison.overallAccuracy} %` : '—'}</small>
+                <small>{tr('Gesamt', 'Overall')}: {formComparison.overallGames > 0 ? `${formComparison.overallAccuracy} %` : '—'}</small>
               </div>
               <span className={`deep-diag-delta ${accDeltaPositive ? 'is-good' : 'is-bad'}`}>
-                {formComparison.accuracyDelta > 0 ? `+${formComparison.accuracyDelta}` : formComparison.accuracyDelta} %-Pkt.
+                {formComparison.accuracyDelta > 0 ? `+${formComparison.accuracyDelta}` : formComparison.accuracyDelta} {tr('%-Pkt.', 'pts')}
               </span>
             </div>
 
             <div className="deep-diag-metric-box">
-              <span className="deep-diag-metric-label">Fehler / 100 Züge</span>
+              <span className="deep-diag-metric-label">{tr('Fehler / 100 Züge', 'Errors / 100 Moves')}</span>
               <div className="deep-diag-metric-pair">
-                <strong>{formComparison.recentErrorsPer100.toLocaleString('de-DE')}</strong>
-                <small>Gesamt: {formComparison.overallErrorsPer100.toLocaleString('de-DE')}</small>
+                <strong>{formComparison.recentErrorsPer100.toLocaleString(locale)}</strong>
+                <small>{tr('Gesamt', 'Overall')}: {formComparison.overallErrorsPer100.toLocaleString(locale)}</small>
               </div>
               <span className={`deep-diag-delta ${errDeltaPositive ? 'is-good' : 'is-bad'}`}>
                 {formComparison.errorsPer100Delta > 0 ? `+${formComparison.errorsPer100Delta}` : formComparison.errorsPer100Delta} / 100
@@ -222,36 +257,37 @@ export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
             <div>
               <h3>
                 <Activity size={18} color="#81b64c" />
-                <span>Zugqualitäts-Verteilung</span>
+                <span>{tr('Zugqualitäts-Verteilung', 'Move Quality Distribution')}</span>
               </h3>
-              <p>{moveQuality.totalDecisions} eigene, nicht erzwungene Entscheidungen</p>
+              <p>{tr(`${moveQuality.totalDecisions} eigene, nicht erzwungene Entscheidungen`, `${moveQuality.totalDecisions} non-forced player decisions`)}</p>
             </div>
           </div>
 
           {moveQuality.totalDecisions === 0 ? (
-            <p className="deep-diag-empty">Keine auswertbaren Entscheidungen vorhanden.</p>
+            <p className="deep-diag-empty">{tr('Keine auswertbaren Entscheidungen vorhanden.', 'No evaluable decisions available.')}</p>
           ) : (
             <>
-              <div className="deep-diag-quality-bar" aria-label="Verteilung der Zugqualität">
-                {QUALITY_META.map(({ key, label, color }) => {
+              <div className="deep-diag-quality-bar" aria-label={tr('Verteilung der Zugqualität', 'Move quality distribution')}>
+                {QUALITY_META.map(({ key, label, labelEn, color }) => {
                   const pct = (moveQuality.counts[key] / moveQuality.totalDecisions) * 100;
                   if (pct <= 0) return null;
+                  const qLabel = isEn ? labelEn : label;
                   return (
                     <div
                       key={key}
                       style={{ width: `${pct}%`, background: color }}
-                      title={`${label}: ${moveQuality.counts[key]} (${moveQuality.per100[key]} je 100 Züge)`}
+                      title={tr(`${qLabel}: ${moveQuality.counts[key]} (${moveQuality.per100[key]} je 100 Züge)`, `${qLabel}: ${moveQuality.counts[key]} (${moveQuality.per100[key]} per 100 moves)`)}
                     />
                   );
                 })}
               </div>
 
               <div className="deep-diag-quality-grid">
-                {QUALITY_META.map(({ key, label, color }) => (
+                {QUALITY_META.map(({ key, label, labelEn, color }) => (
                   <div key={key} className="deep-diag-quality-chip">
                     <span className="deep-diag-quality-dot" style={{ background: color }} />
                     <div className="deep-diag-quality-info">
-                      <span className="deep-diag-quality-name">{label}</span>
+                      <span className="deep-diag-quality-name">{isEn ? labelEn : label}</span>
                       <strong>
                         {moveQuality.counts[key]} <small>({moveQuality.per100[key]} / 100)</small>
                       </strong>
@@ -271,10 +307,10 @@ export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
         <summary className="diag-accordion-summary">
           <span className="diag-accordion-title">
             <Compass size={17} color="#d5a450" />
-            <span>Fehlerdichte nach Zugzonen</span>
+            <span>{tr('Fehlerdichte nach Zugzonen', 'Error Density by Move Window')}</span>
           </span>
           <span className="diag-accordion-meta">
-            {peakZone ? `Spitze: ${peakZone.label} (${peakZone.errorsPer100}/100)` : 'Zugbereich-Analyse'}
+            {peakZone ? `${tr('Spitze', 'Peak')}: ${zoneLabel(peakZone.label)} (${peakZone.errorsPer100}/100)` : tr('Zugbereich-Analyse', 'Move-window analysis')}
           </span>
         </summary>
         <div className="diag-accordion-body">
@@ -283,9 +319,9 @@ export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
           <div>
             <h3>
               <Compass size={18} color="#d5a450" />
-              <span>Fehlerdichte nach Zugbereich (10er-Zugzonen)</span>
+              <span>{tr('Fehlerdichte nach Zugbereich (10er-Zugzonen)', 'Error Density by 10-Move Windows')}</span>
             </h3>
-            <p>Wo deine Entscheidungen am stärksten streuen — normiert auf Fehler pro 100 eigene Züge</p>
+            <p>{tr('Wo deine Entscheidungen am stärksten streuen — normiert auf Fehler pro 100 eigene Züge', 'Where accuracy dips most, normalized to errors per 100 player moves')}</p>
           </div>
         </div>
 
@@ -293,11 +329,11 @@ export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
           <table className="deep-diag-table">
             <thead>
               <tr>
-                <th>Zugzone</th>
-                <th>Entscheidungen</th>
-                <th>Fehler / 100 Züge</th>
-                <th>Fehler-Aufteilung (U · F · P · V)</th>
-                <th>Ø Genauigkeit</th>
+                <th>{tr('Zugzone', 'Move Window')}</th>
+                <th>{tr('Entscheidungen', 'Decisions')}</th>
+                <th>{tr('Fehler / 100 Züge', 'Errors / 100 Moves')}</th>
+                <th>{tr('Fehler-Aufteilung (U · F · P · V)', 'Breakdown (I · M · B · X)')}</th>
+                <th>{tr('Ø Genauigkeit', 'Avg Accuracy')}</th>
               </tr>
             </thead>
             <tbody>
@@ -307,13 +343,13 @@ export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
                 return (
                   <tr key={zone.zone} className={isPeak ? 'is-peak' : undefined}>
                     <td>
-                      <strong>{zone.label}</strong>
-                      {isPeak && <span className="deep-diag-peak-tag">Höchste Dichte</span>}
+                      <strong>{zoneLabel(zone.label)}</strong>
+                      {isPeak && <span className="deep-diag-peak-tag">{tr('Höchste Dichte', 'Highest Density')}</span>}
                     </td>
                     <td>{zone.decisions}</td>
                     <td>
                       <div className="deep-diag-bar-cell">
-                        <span className="deep-diag-rate-value">{zone.decisions > 0 ? zone.errorsPer100.toLocaleString('de-DE') : '—'}</span>
+                        <span className="deep-diag-rate-value">{zone.decisions > 0 ? zone.errorsPer100.toLocaleString(locale) : '—'}</span>
                         <div className="deep-diag-mini-track">
                           <div
                             className="deep-diag-mini-fill"
@@ -330,19 +366,19 @@ export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
                         '—'
                       ) : (
                         <>
-                          <span title="Ungenauigkeiten" style={{ color: '#f7c631' }}>{zone.inaccuracies}U</span>
+                          <span title={tr('Ungenauigkeiten', 'Inaccuracies')} style={{ color: '#f7c631' }}>{zone.inaccuracies}{tr('U', 'I')}</span>
                           <span>·</span>
-                          <span title="Gröbere Fehler" style={{ color: '#ffa34e' }}>{zone.mistakes}F</span>
+                          <span title={tr('Gröbere Fehler', 'Mistakes')} style={{ color: '#ffa34e' }}>{zone.mistakes}{tr('F', 'M')}</span>
                           <span>·</span>
-                          <span title="Patzer" style={{ color: '#f13f35' }}>{zone.blunders}P</span>
+                          <span title={tr('Patzer', 'Blunders')} style={{ color: '#f13f35' }}>{zone.blunders}{tr('P', 'B')}</span>
                           <span>·</span>
-                          <span title="Verpasste Chancen" style={{ color: '#ff7767' }}>{zone.misses}V</span>
+                          <span title={tr('Verpasste Chancen', 'Misses')} style={{ color: '#ff7767' }}>{zone.misses}{tr('V', 'X')}</span>
                         </>
                       )}
                     </td>
                     <td>
                       <strong className={zone.avgAccuracy !== null ? 'statistics-accuracy' : undefined}>
-                        {formatNum(zone.avgAccuracy, ' %')}
+                        {formatNum(zone.avgAccuracy, ' %', isEn)}
                       </strong>
                     </td>
                   </tr>
@@ -360,10 +396,10 @@ export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
         <summary className="diag-accordion-summary">
           <span className="diag-accordion-title">
             <Trophy size={17} color="#d5a450" />
-            <span>Vorteile verwerten &amp; Wendepunkte</span>
+            <span>{tr('Vorteile verwerten & Wendepunkte', 'Conversion & Turning Points')}</span>
           </span>
           <span className="diag-accordion-meta">
-            Verwertung {formatNum(conversion.conversionRate, '%')} · {turningPoints.length} Wendepunkte
+            {tr('Verwertung', 'Conversion')} {formatNum(conversion.conversionRate, '%', isEn)} · {turningPoints.length} {tr('Wendepunkte', 'turning points')}
           </span>
         </summary>
         <div className="diag-accordion-body">
@@ -373,17 +409,17 @@ export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
             <div>
               <h3>
                 <Trophy size={18} color="#d5a450" />
-                <span>Verwertung &amp; Widerstandskraft</span>
+                <span>{tr('Verwertung & Widerstandskraft', 'Conversion & Defensive Resilience')}</span>
               </h3>
-              <p>Wie oft du klare Vorteile nach Hause bringst — und wie oft du aus schlechten Stellungen zurückkommst</p>
+              <p>{tr('Wie oft du klare Vorteile nach Hause bringst — und wie oft du aus schlechten Stellungen zurückkommst', 'How often you convert clear advantages and how often you save tough positions')}</p>
             </div>
           </div>
 
           <div className="deep-diag-resilience-stack">
             <div className="deep-diag-resilience-box">
               <div className="deep-diag-resilience-top">
-                <span>Gewinnstellungen verwertet (≥ 75 % oder ≥ +2,0)</span>
-                <strong style={{ color: '#81b64c' }}>{formatNum(conversion.conversionRate, ' %')}</strong>
+                <span>{tr('Gewinnstellungen verwertet (≥ 75 % oder ≥ +2,0)', 'Winning positions converted (≥ 75% or ≥ +2.0)')}</span>
+                <strong style={{ color: '#81b64c' }}>{formatNum(conversion.conversionRate, ' %', isEn)}</strong>
               </div>
               <div className="deep-diag-progress-track">
                 <div
@@ -392,18 +428,18 @@ export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
                 />
               </div>
               <div className="deep-diag-resilience-meta">
-                <span>{conversion.winningGamesReached} erreicht</span>
-                <span>{conversion.winningGamesConverted} gewonnen</span>
+                <span>{conversion.winningGamesReached} {tr('erreicht', 'reached')}</span>
+                <span>{conversion.winningGamesConverted} {tr('gewonnen', 'won')}</span>
                 <span className={conversion.winningGamesSquandered > 0 ? 'is-warn' : undefined}>
-                  {conversion.winningGamesSquandered} verschenkt ({conversion.squanderedLosses} N · {conversion.squanderedDraws} R)
+                  {conversion.winningGamesSquandered} {tr('verschenkt', 'dropped')} ({conversion.squanderedLosses} {tr('N', 'L')} · {conversion.squanderedDraws} {tr('R', 'D')})
                 </span>
               </div>
             </div>
 
             <div className="deep-diag-resilience-box">
               <div className="deep-diag-resilience-top">
-                <span>Widerstandskraft (≤ 25 % oder ≤ −2,0)</span>
-                <strong style={{ color: '#d5a450' }}>{formatNum(conversion.resilienceRate, ' %')}</strong>
+                <span>{tr('Widerstandskraft (≤ 25 % oder ≤ −2,0)', 'Defensive saves (≤ 25% or ≤ -2.0)')}</span>
+                <strong style={{ color: '#d5a450' }}>{formatNum(conversion.resilienceRate, ' %', isEn)}</strong>
               </div>
               <div className="deep-diag-progress-track">
                 <div
@@ -412,9 +448,9 @@ export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
                 />
               </div>
               <div className="deep-diag-resilience-meta">
-                <span>{conversion.defensiveGamesFaced} gedrückte Partien</span>
-                <span>{conversion.defensiveGamesSaved} gerettet (Sieg/Remis)</span>
-                <span>{conversion.defensiveGamesLost} verloren</span>
+                <span>{conversion.defensiveGamesFaced} {tr('gedrückte Partien', 'tough games')}</span>
+                <span>{conversion.defensiveGamesSaved} {tr('gerettet (Sieg/Remis)', 'saved (W/D)')}</span>
+                <span>{conversion.defensiveGamesLost} {tr('verloren', 'lost')}</span>
               </div>
             </div>
           </div>
@@ -425,18 +461,18 @@ export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
             title={
               <>
                 <AlertOctagon size={18} color="#ff7767" />
-                <span>Kritische Wendepunkte (ab ≥ 55 % mit ≥ 22 % Verlust)</span>
+                <span>{tr('Kritische Wendepunkte (ab ≥ 55 % mit ≥ 22 % Verlust)', 'Critical Turning Points (≥ 55% dropping ≥ 22%)')}</span>
               </>
             }
             count={turningPoints.length}
-            noun="Züge"
+            noun={tr('Züge', 'moves')}
           >
             {turningPoints.length === 0 ? (
-              <p className="deep-diag-empty">Keine schweren Kipppunkte aus aussichtsreicher Stellung gefunden.</p>
+              <p className="deep-diag-empty">{tr('Keine schweren Kipppunkte aus aussichtsreicher Stellung gefunden.', 'No major collapses from favorable positions found.')}</p>
             ) : (
               <div className="deep-diag-turning-list">
                 {turningPoints.map((tp) => {
-                  const cls = CLASSIFICATION_LABELS[tp.classification] || { label: tp.classification, color: '#ffa34e' };
+                  const cls = CLASSIFICATION_LABELS[tp.classification] || { label: tp.classification, labelEn: tp.classification, color: '#ffa34e' };
                   const moveLabel = `${tp.moveNumber}${tp.userColor === 'w' ? '.' : '...'} ${tp.san}`;
                   return (
                     <button
@@ -444,7 +480,7 @@ export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
                       key={`${tp.gameId}:${tp.ply}`}
                       className="deep-diag-turning-row"
                       onClick={() => onOpenGameAt(tp.gameId, tp.ply - 1)}
-                      title="Stellung direkt vor diesem Wendepunkt im Review öffnen"
+                      title={tr('Stellung direkt vor diesem Wendepunkt im Review öffnen', 'Open position right before this turning point')}
                     >
                       <div className="deep-diag-turning-main">
                         <span className="deep-diag-turning-moves">
@@ -458,8 +494,8 @@ export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
                         </span>
                       </div>
                       <div className="deep-diag-turning-sub">
-                        <span style={{ color: cls.color }}>{cls.label}</span>
-                        <span>gegen {tp.opponent || 'Unbekannt'}</span>
+                        <span style={{ color: cls.color }}>{isEn ? cls.labelEn : cls.label}</span>
+                        <span>{tr('gegen', 'vs.')} {tp.opponent || tr('Unbekannt', 'Unknown')}</span>
                         <span>{tp.result}</span>
                         {tp.date && <span>{tp.date}</span>}
                       </div>
@@ -479,10 +515,10 @@ export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
         <summary className="diag-accordion-summary">
           <span className="diag-accordion-title">
             <Flame size={17} color="#ffa34e" />
-            <span>Druckprofil &amp; Gegnerstärke</span>
+            <span>{tr('Druckprofil & Gegnerstärke', 'Pressure Profile & Opponent Rating')}</span>
           </span>
           <span className="diag-accordion-meta">
-            Im Schach {formatNum(pressureProfile.checkAvgAccuracy, '%')} · Elo-Vergleich
+            {tr('Im Schach', 'In check')} {formatNum(pressureProfile.checkAvgAccuracy, '%', isEn)} · {tr('Elo-Vergleich', 'Rating breakdown')}
           </span>
         </summary>
         <div className="diag-accordion-body">
@@ -492,9 +528,9 @@ export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
             <div>
               <h3>
                 <Flame size={18} color="#ffa34e" />
-                <span>Druckprofil (Schach &amp; Stellungsspannung)</span>
+                <span>{tr('Druckprofil (Schach & Stellungsspannung)', 'Pressure Profile (Checks & Tension)')}</span>
               </h3>
-              <p>Vergleich deiner Präzision unter direktem Schachdruck sowie in ausgeglichenen vs. entschiedenen Stellungen</p>
+              <p>{tr('Vergleich deiner Präzision unter direktem Schachdruck sowie in ausgeglichenen vs. entschiedenen Stellungen', 'Compares precision when in check and in sharp vs. decided positions')}</p>
             </div>
           </div>
 
@@ -502,20 +538,20 @@ export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
             <div className="deep-diag-pressure-box">
               <div className="deep-diag-pressure-title">
                 <Shield size={15} color="#ff7767" />
-                <span>Im Schach</span>
+                <span>{tr('Im Schach', 'In Check')}</span>
               </div>
               <div className="deep-diag-pressure-stats">
                 <div>
-                  <small>Züge</small>
+                  <small>{tr('Züge', 'Moves')}</small>
                   <strong>{pressureProfile.checkDecisions}</strong>
                 </div>
                 <div>
-                  <small>Fehler / 100</small>
+                  <small>{tr('Fehler / 100', 'Errors / 100')}</small>
                   <strong>{pressureProfile.checkDecisions > 0 ? pressureProfile.checkErrorsPer100 : '—'}</strong>
                 </div>
                 <div>
-                  <small>Genauigkeit</small>
-                  <strong>{formatNum(pressureProfile.checkAvgAccuracy, ' %')}</strong>
+                  <small>{tr('Genauigkeit', 'Accuracy')}</small>
+                  <strong>{formatNum(pressureProfile.checkAvgAccuracy, ' %', isEn)}</strong>
                 </div>
               </div>
             </div>
@@ -523,20 +559,20 @@ export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
             <div className="deep-diag-pressure-box">
               <div className="deep-diag-pressure-title">
                 <Shield size={15} color="#81b64c" />
-                <span>Ruhige Züge (ohne Schach)</span>
+                <span>{tr('Ruhige Züge (ohne Schach)', 'Quiet Moves (Not in Check)')}</span>
               </div>
               <div className="deep-diag-pressure-stats">
                 <div>
-                  <small>Züge</small>
+                  <small>{tr('Züge', 'Moves')}</small>
                   <strong>{pressureProfile.normalDecisions}</strong>
                 </div>
                 <div>
-                  <small>Fehler / 100</small>
+                  <small>{tr('Fehler / 100', 'Errors / 100')}</small>
                   <strong>{pressureProfile.normalDecisions > 0 ? pressureProfile.normalErrorsPer100 : '—'}</strong>
                 </div>
                 <div>
-                  <small>Genauigkeit</small>
-                  <strong>{formatNum(pressureProfile.normalAvgAccuracy, ' %')}</strong>
+                  <small>{tr('Genauigkeit', 'Accuracy')}</small>
+                  <strong>{formatNum(pressureProfile.normalAvgAccuracy, ' %', isEn)}</strong>
                 </div>
               </div>
             </div>
@@ -544,20 +580,20 @@ export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
             <div className="deep-diag-pressure-box">
               <div className="deep-diag-pressure-title">
                 <Swords size={15} color="#d5a450" />
-                <span>Scharfe Balance (|Eval| ≤ 3,0)</span>
+                <span>{tr('Scharfe Balance (|Eval| ≤ 3,0)', 'Sharp Balance (|Eval| ≤ 3.0)')}</span>
               </div>
               <div className="deep-diag-pressure-stats">
                 <div>
-                  <small>Züge</small>
+                  <small>{tr('Züge', 'Moves')}</small>
                   <strong>{pressureProfile.sharpDecisions}</strong>
                 </div>
                 <div>
-                  <small>Fehler / 100</small>
+                  <small>{tr('Fehler / 100', 'Errors / 100')}</small>
                   <strong>{pressureProfile.sharpDecisions > 0 ? pressureProfile.sharpErrorsPer100 : '—'}</strong>
                 </div>
                 <div>
-                  <small>Genauigkeit</small>
-                  <strong>{formatNum(pressureProfile.sharpAvgAccuracy, ' %')}</strong>
+                  <small>{tr('Genauigkeit', 'Accuracy')}</small>
+                  <strong>{formatNum(pressureProfile.sharpAvgAccuracy, ' %', isEn)}</strong>
                 </div>
               </div>
             </div>
@@ -565,20 +601,20 @@ export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
             <div className="deep-diag-pressure-box">
               <div className="deep-diag-pressure-title">
                 <Compass size={15} color="#739fbd" />
-                <span>Klare Stellung (|Eval| &gt; 3,0)</span>
+                <span>{tr('Klare Stellung (|Eval| > 3,0)', 'Decided Position (|Eval| > 3.0)')}</span>
               </div>
               <div className="deep-diag-pressure-stats">
                 <div>
-                  <small>Züge</small>
+                  <small>{tr('Züge', 'Moves')}</small>
                   <strong>{pressureProfile.quietDecisions}</strong>
                 </div>
                 <div>
-                  <small>Fehler / 100</small>
+                  <small>{tr('Fehler / 100', 'Errors / 100')}</small>
                   <strong>{pressureProfile.quietDecisions > 0 ? pressureProfile.quietErrorsPer100 : '—'}</strong>
                 </div>
                 <div>
-                  <small>Genauigkeit</small>
-                  <strong>{formatNum(pressureProfile.quietAvgAccuracy, ' %')}</strong>
+                  <small>{tr('Genauigkeit', 'Accuracy')}</small>
+                  <strong>{formatNum(pressureProfile.quietAvgAccuracy, ' %', isEn)}</strong>
                 </div>
               </div>
             </div>
@@ -590,15 +626,15 @@ export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
             <div>
               <h3>
                 <Swords size={18} color="#d5a450" />
-                <span>Leistung nach Gegnerstärke (Elo-Differenz)</span>
+                <span>{tr('Leistung nach Gegnerstärke (Elo-Differenz)', 'Performance by Opponent Rating')}</span>
               </h3>
-              <p>Vergleich gegen stärkere, gleichstarke und schwächere Gegner laut PGN-Ratings</p>
+              <p>{tr('Vergleich gegen stärkere, gleichstarke und schwächere Gegner laut PGN-Ratings', 'Comparison against higher-rated, even, and lower-rated opponents by PGN ratings')}</p>
             </div>
           </div>
 
           {!hasAnyEloBucket ? (
             <p className="deep-diag-empty">
-              Für diesen Zeitraum liegen keine Partien mit beiden Elo-Werten (Weiß &amp; Schwarz) vor.
+              {tr('Für diesen Zeitraum liegen keine Partien mit beiden Elo-Werten (Weiß & Schwarz) vor.', 'No games with both White & Black PGN ratings found for this filter.')}
             </p>
           ) : (
             <>
@@ -606,23 +642,23 @@ export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
                 <table className="deep-diag-table">
                   <thead>
                     <tr>
-                      <th>Gegner-Gruppe</th>
-                      <th>Partien</th>
-                      <th>Bilanz</th>
-                      <th>Siegrate</th>
-                      <th>Ø Genauigkeit</th>
-                      <th>Fehler / 100</th>
+                      <th>{tr('Gegner-Gruppe', 'Rating Tier')}</th>
+                      <th>{tr('Partien', 'Games')}</th>
+                      <th>{tr('Bilanz', 'W-L-D')}</th>
+                      <th>{tr('Siegrate', 'Win Rate')}</th>
+                      <th>{tr('Ø Genauigkeit', 'Avg Accuracy')}</th>
+                      <th>{tr('Fehler / 100', 'Errors / 100')}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {opponentStrength.map((bucket) => (
                       <tr key={bucket.category}>
-                        <td><strong>{bucket.label}</strong></td>
+                        <td><strong>{isEn ? (BUCKET_LABELS_EN[bucket.category] || bucket.label) : bucket.label}</strong></td>
                         <td>{bucket.games}</td>
                         <td>{bucket.games > 0 ? `${bucket.wins}-${bucket.losses}-${bucket.draws}` : '—'}</td>
-                        <td>{formatNum(bucket.winRate, ' %')}</td>
-                        <td>{formatNum(bucket.avgAccuracy, ' %')}</td>
-                        <td>{bucket.decisions > 0 ? bucket.errorsPer100.toLocaleString('de-DE') : '—'}</td>
+                        <td>{formatNum(bucket.winRate, ' %', isEn)}</td>
+                        <td>{formatNum(bucket.avgAccuracy, ' %', isEn)}</td>
+                        <td>{bucket.decisions > 0 ? bucket.errorsPer100.toLocaleString(locale) : '—'}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -630,7 +666,10 @@ export const DeepDiagnosticsPanel: React.FC<DeepDiagnosticsPanelProps> = ({
               </div>
               {opponentStrengthUnknownGames > 0 && (
                 <p className="deep-diag-footnote">
-                  {opponentStrengthUnknownGames} Partie{opponentStrengthUnknownGames === 1 ? '' : 'n'} ohne vollständige Elo-Angaben für beide Spieler ausgeblendet.
+                  {tr(
+                    `${opponentStrengthUnknownGames} Partie${opponentStrengthUnknownGames === 1 ? '' : 'n'} ohne vollständige Elo-Angaben für beide Spieler ausgeblendet.`,
+                    `${opponentStrengthUnknownGames} game${opponentStrengthUnknownGames === 1 ? '' : 's'} omitted without both player ratings.`,
+                  )}
                 </p>
               )}
             </>

@@ -20,6 +20,8 @@ import { ReviewPanel } from './components/ReviewPanel';
 import { TopMovesPanel } from './components/TopMovesPanel';
 import { sounds } from './utils/sound';
 import { reviewBadgeQuality, terminalEval } from './utils/analysis';
+import { colorLabel, LanguageProvider, trStatic, turnToMoveLabel } from './utils/i18n';
+import type { AiCoachMovePreview } from './utils/coachMoveLinks';
 import { legalReviewTopMoves, matchingLiveReview, reviewBestArrow, reviewMoveBestArrow, reviewPosition, type LiveReviewEvaluation } from './utils/reviewPresentation';
 import { capturedMaterial, capturedMaterialAfterLine, threatenedPieceArrows } from './utils/boardPresentation';
 import {
@@ -119,6 +121,7 @@ export const App: React.FC = () => {
   const [isAiCoachOpen, setIsAiCoachOpen] = useState<boolean>(false);
   const [aiCoachAnchorPly, setAiCoachAnchorPly] = useState<number>(0);
   const [aiCoachStartToken, setAiCoachStartToken] = useState<number>(0);
+  const [aiCoachPreview, setAiCoachPreview] = useState<AiCoachMovePreview | null>(null);
 
   // Stored state
   const [gamesList, setGamesList] = useState<ArchiveItem[]>([]);
@@ -272,7 +275,13 @@ export const App: React.FC = () => {
     if (color) setIsFlipped(color === 'b');
   }, [currentGame, settings]);
 
-  const selectGamePly = (ply: number) => { setVariation(null); setVariationPlaying(false); setIsPlaying(false); setCurrentPly(ply); };
+  const selectGamePly = (ply: number) => {
+    setVariation(null);
+    setVariationPlaying(false);
+    setIsPlaying(false);
+    setAiCoachPreview(null);
+    setCurrentPly(ply);
+  };
   const activeVariation = variation && variation.gameId === currentGame?.id && variation.anchorPly === currentPly ? variation : null;
   const exploreLine = (anchorPly: number, line: string[], label: string, autoplay = false, cursor = 1) => {
     if (!currentGame) return;
@@ -326,6 +335,7 @@ export const App: React.FC = () => {
     }
     if (activeTab !== 'review' || !currentGame) {
       setIsAiCoachOpen(false);
+      setAiCoachPreview(null);
     }
   }, [activeTab, currentGame, isImportOpen, isChessComOpen, isSettingsOpen, isTrainingOpen, isPlaying]);
 
@@ -695,6 +705,8 @@ export const App: React.FC = () => {
   const captures = currentGame ? activeVariation ? capturedMaterialAfterLine(currentGame.moves, currentPly, position.fen, activeVariation.line.slice(0, branchPosition?.cursor || 0)) : capturedMaterial(currentGame.moves, currentPly) : null;
   const currentScoreCp = currentPositionEval?.scoreCp || 0;
   const currentMate = currentPositionEval?.mate;
+  const lang = settings.language === 'en' ? 'en' : 'de';
+  const tr = (de: string, en: string) => trStatic(de, en, lang);
   const canUseAiCoach =
     typeof window !== 'undefined' &&
     Boolean(window.electronAPI?.aiCoach) &&
@@ -702,6 +714,7 @@ export const App: React.FC = () => {
     !isCompactViewport;
 
   return (
+    <LanguageProvider language={lang}>
     <div className="app-container">
       {/* Top Navigation */}
       <header className="top-nav">
@@ -720,61 +733,61 @@ export const App: React.FC = () => {
             onClick={() => setActiveTab('review')}
           >
             <Sparkles size={16} />
-            <span>Partie Review</span>
+            <span>{tr('Partie Review', 'Game Review')}</span>
           </button>
           <button
             className={`nav-btn ${activeTab === 'archive' ? 'active' : ''}`}
             onClick={() => setActiveTab('archive')}
           >
             <FolderKanban size={16} />
-            <span>Archiv ({gamesList.length})</span>
+            <span>{tr('Archiv', 'Archive')} ({gamesList.length})</span>
           </button>
           <button
             className={`nav-btn ${activeTab === 'analytics' ? 'active' : ''}`}
             onClick={() => setActiveTab('analytics')}
           >
             <Brain size={16} />
-            <span>Fehler-Diagnostik</span>
+            <span>{tr('Fehler-Diagnostik', 'Diagnostics')}</span>
           </button>
           <button
             className={`nav-btn ${activeTab === 'training' ? 'active' : ''}`}
             onClick={() => setActiveTab('training')}
           >
             <Layers size={16} />
-            <span>Fehlerkarten</span>
+            <span>{tr('Fehlerkarten', 'Mistake Cards')}</span>
           </button>
           <button
             className={`nav-btn ${activeTab === 'openings' ? 'active' : ''}`}
             onClick={() => setActiveTab('openings')}
           >
             <BookOpen size={16} />
-            <span>Eröffnungen</span>
+            <span>{tr('Eröffnungen', 'Openings')}</span>
           </button>
         </nav>
 
         {/* Right Tools */}
         <div className="nav-right">
           {/* Stockfish Status Pill */}
-          <div className="engine-status-pill" title={`Stockfish UCI Pfad: ${engineStatus.path}`}>
+          <div className="engine-status-pill" title={`${tr('Stockfish UCI Pfad', 'Stockfish UCI Path')}: ${engineStatus.path}`}>
             {/* T01: installed (Binary vorhanden) und ready (Prozess handshake ok) getrennt */}
             <span className={`engine-status-dot ${engineStatus.ready ? 'ready' : engineStatus.installed ? 'warning' : 'error'}`} />
             <span>
               {engineStatus.ready
                 ? engineStatus.engineName
                 : engineStatus.installed
-                  ? `${engineStatus.engineName} (startet bei Bedarf)`
-                  : 'Keine Engine installiert'}
+                  ? `${engineStatus.engineName} (${tr('startet bei Bedarf', 'starts on demand')})`
+                  : tr('Keine Engine installiert', 'No engine installed')}
             </span>
           </div>
 
           {(activeTab === 'review' || activeTab === 'archive') && (
             <button className="btn-primary" onClick={() => setIsImportOpen(true)} style={{ padding: '7px 14px' }}>
               <Plus size={16} />
-              <span>Neue Partie laden</span>
+              <span>{tr('Neue Partie laden', 'Load New Game')}</span>
             </button>
           )}
 
-          <button className="btn-icon" onClick={() => setIsSettingsOpen(true)} title="Einstellungen">
+          <button className="btn-icon" onClick={() => setIsSettingsOpen(true)} title={tr('Einstellungen', 'Settings')}>
             <SettingsIcon size={18} />
           </button>
         </div>
@@ -785,9 +798,9 @@ export const App: React.FC = () => {
       {/* Main Content Workspace */}
       <main className="workspace" data-active-tab={activeTab}>
         <ErrorBoundary key={activeTab}>
-        <Suspense fallback={<LoadingView />}>
+        <Suspense fallback={<LoadingView>{tr('Ansicht wird geladen …', 'Loading view …')}</LoadingView>}>
         {activeTab === 'review' && (
-          !currentGame && initialLoading ? <LoadingView>Archiv wird geladen …</LoadingView> : !currentGame && loadError ? <div role="alert"><p>{loadError}</p><button className="btn-secondary" onClick={() => void refreshData()}>Erneut versuchen</button></div> : currentGame ? (
+          !currentGame && initialLoading ? <LoadingView>{tr('Archiv wird geladen …', 'Loading archive …')}</LoadingView> : !currentGame && loadError ? <div role="alert"><p>{loadError}</p><button className="btn-secondary" onClick={() => void refreshData()}>{tr('Erneut versuchen', 'Try again')}</button></div> : currentGame ? (
             <div className="review-layout">
               {isCompactViewport && (
                 <>
@@ -812,18 +825,23 @@ export const App: React.FC = () => {
                 </>
               )}
               {/* Left Board Column */}
+              {(() => {
+                const activeAiPreview = isAiCoachOpen && canUseAiCoach ? aiCoachPreview : null;
+                const displayBoardFen = activeAiPreview ? activeAiPreview.fenAfter : currentFen;
+                const displayTurnColor = displayBoardFen.split(' ')[1] === 'b' ? 'b' : 'w';
+                return (
               <div className="board-column">
                 <div className="board-stage">
                   <div className="board-player-row board-player-top">
                     <div className="board-player-label">
                       <strong>{isFlipped ? currentGame.white : currentGame.black}</strong>
-                      {(currentFen.split(' ')[1] === 'b' ? 'b' : 'w') === (isFlipped ? 'w' : 'b') ? (
+                      {displayTurnColor === (isFlipped ? 'w' : 'b') ? (
                         <span className={`turn-indicator-pill is-compact ${isFlipped ? 'is-white' : 'is-black'}`}>
                           <i className="turn-indicator-swatch" aria-hidden="true" />
-                          {isFlipped ? 'Weiß' : 'Schwarz'} am Zug
+                          {turnToMoveLabel(isFlipped ? 'w' : 'b', lang)}
                         </span>
                       ) : (
-                        <span>{isFlipped ? 'Weiß' : 'Schwarz'}</span>
+                        <span>{colorLabel(isFlipped ? 'w' : 'b', lang)}</span>
                       )}
                     </div>
                     {captures && <CapturedPieces color={isFlipped ? 'w' : 'b'} pieces={isFlipped ? captures.byWhite : captures.byBlack} lead={isFlipped ? captures.whiteLead : captures.blackLead} />}
@@ -840,15 +858,17 @@ export const App: React.FC = () => {
                       />
                     )}
                     <Chessboard
-                      fen={currentFen}
+                      fen={displayBoardFen}
                       isFlipped={isFlipped}
-                      lastMove={lastMoveHighlight}
-                      bestMoveArrow={bestMoveArrow}
-                      threatArrows={threatArrows}
+                      lastMove={activeAiPreview ? { from: activeAiPreview.from, to: activeAiPreview.to } : lastMoveHighlight}
+                      bestMoveArrow={activeAiPreview ? null : bestMoveArrow}
+                      threatArrows={activeAiPreview ? [] : threatArrows}
+                      previewArrow={activeAiPreview ? { from: activeAiPreview.from, to: activeAiPreview.to } : null}
                       interactive={true}
                       onMove={move => {
                         if (!currentGame) return;
-                        const base = activeVariation || { gameId: currentGame.id, anchorPly: position.ply, returnPly: currentPly, line: [], cursor: 0, label: 'Eigene Variante' };
+                        setAiCoachPreview(null);
+                        const base = activeVariation || { gameId: currentGame.id, anchorPly: position.ply, returnPly: currentPly, line: [], cursor: 0, label: tr('Eigene Variante', 'Custom line') };
                         const next = appendVariation(position.fen, base, move.from + move.to + (move.promotion || ''));
                         if (next) { setIsPlaying(false); setVariationPlaying(false); setVariation(next); }
                       }}
@@ -857,25 +877,39 @@ export const App: React.FC = () => {
                   <div className="board-player-row board-player-bottom">
                     <div className="board-player-label">
                       <strong>{isFlipped ? currentGame.black : currentGame.white}</strong>
-                      {(currentFen.split(' ')[1] === 'b' ? 'b' : 'w') === (isFlipped ? 'b' : 'w') ? (
+                      {displayTurnColor === (isFlipped ? 'b' : 'w') ? (
                         <span className={`turn-indicator-pill is-compact ${isFlipped ? 'is-black' : 'is-white'}`}>
                           <i className="turn-indicator-swatch" aria-hidden="true" />
-                          {isFlipped ? 'Schwarz' : 'Weiß'} am Zug
+                          {turnToMoveLabel(isFlipped ? 'b' : 'w', lang)}
                         </span>
                       ) : (
-                        <span>{isFlipped ? 'Schwarz' : 'Weiß'}</span>
+                        <span>{colorLabel(isFlipped ? 'b' : 'w', lang)}</span>
                       )}
                     </div>
                     {captures && <CapturedPieces color={isFlipped ? 'b' : 'w'} pieces={isFlipped ? captures.byBlack : captures.byWhite} lead={isFlipped ? captures.blackLead : captures.whiteLead} />}
                   </div>
-                  {(bestMoveArrow || threatArrows.length > 0) && (
-                    <div className="board-arrow-legend" aria-label="Bedeutung der Pfeile">
-                      {bestMoveArrow && <span title="Beste Möglichkeit für den gerade gespielten Zug. Der Pfeil bezieht sich auf die Stellung vor diesem Zug."><i className="board-arrow-legend-green" aria-hidden="true" /> {bestArrowLabel}</span>}
-                      {threatArrows.length > 0 && <span title="Legale mögliche Schläge des Gegners und Schachgebote; keine Behauptung einer erzwungenen Variante."><i className="board-arrow-legend-orange" aria-hidden="true" /> Mögliche gegnerische Bedrohung</span>}
+                  {(activeAiPreview || bestMoveArrow || threatArrows.length > 0) && (
+                    <div className="board-arrow-legend" aria-label={tr('Bedeutung der Pfeile', 'Arrow legend')}>
+                      {activeAiPreview ? (
+                        <span>
+                          <i className="board-arrow-legend-preview" aria-hidden="true" />{' '}
+                          {tr(
+                            `Vorschau: ${activeAiPreview.label} (${activeAiPreview.from} → ${activeAiPreview.to})`,
+                            `Preview: ${activeAiPreview.label} (${activeAiPreview.from} → ${activeAiPreview.to})`,
+                          )}
+                        </span>
+                      ) : (
+                        <>
+                          {bestMoveArrow && <span title={tr('Beste Möglichkeit für den gerade gespielten Zug. Der Pfeil bezieht sich auf die Stellung vor diesem Zug.', 'Engine best move for the position before the played move.')}><i className="board-arrow-legend-green" aria-hidden="true" /> {`${tr('Engine-Bestzug zu', 'Engine best move for')} ${reviewedStep?.number || currentMove?.moveNumber}${reviewedColor === 'b' ? '...' : '.'} ${reviewedStep?.san || currentMove?.san} · ${colorLabel(reviewedColor === 'b' ? 'b' : 'w', lang)}`}</span>}
+                          {threatArrows.length > 0 && <span title={tr('Legale mögliche Schläge des Gegners und Schachgebote; keine Behauptung einer erzwungenen Variante.', 'Legal opponent captures and checks; not necessarily forced.')}><i className="board-arrow-legend-orange" aria-hidden="true" /> {tr('Mögliche gegnerische Bedrohung', 'Possible opponent threat')}</span>}
+                        </>
+                      )}
                     </div>
                   )}
                 </div>
               </div>
+                );
+              })()}
 
               <div className={`right-side-column ${isAiCoachOpen && canUseAiCoach ? 'is-ai-coach-mode' : ''}`}>
                 <ReviewVariationPanel variation={activeVariation} anchorFen={position.fen}
@@ -890,14 +924,19 @@ export const App: React.FC = () => {
                     currentFen={currentFen}
                     targetPlayer={settings.playerName}
                     autoStartToken={aiCoachStartToken}
-                    onBackToMainReview={() => setIsAiCoachOpen(false)}
+                    onBackToMainReview={() => {
+                      setIsAiCoachOpen(false);
+                      setAiCoachPreview(null);
+                    }}
                     onSelectPly={selectGamePly}
                     onReanchorToPly={nextPly => {
+                      setAiCoachPreview(null);
                       setAiCoachAnchorPly(nextPly);
                       setAiCoachStartToken(token => token + 1);
                     }}
                     onFlipBoard={() => setIsFlipped((f) => !f)}
                     onExplore={exploreLine}
+                    onPreviewMove={setAiCoachPreview}
                   />
                 ) : (
                   <>
@@ -987,15 +1026,18 @@ export const App: React.FC = () => {
               }}
             >
               <img src="./app-icon.png" alt="" width={72} height={72} style={{ marginBottom: '16px', borderRadius: '16px', boxShadow: '0 8px 24px rgba(0,0,0,0.5)' }} />
-              <h2 style={{ color: '#ffffff', marginBottom: '8px' }}>Willkommen beim Personal Chess Analyzer</h2>
+              <h2 style={{ color: '#ffffff', marginBottom: '8px' }}>{tr('Willkommen beim Personal Chess Analyzer', 'Welcome to Personal Chess Analyzer')}</h2>
               <p style={{ maxWidth: '440px', textAlign: 'center', lineHeight: '1.5', marginBottom: '20px' }}>
-                Hinterlege deine Chess.com- und Lichess-Namen in den Einstellungen. So erkennt die App deine Züge und erstellt passende Fehlerkarten. Du kannst auch direkt eine PGN importieren.
+                {tr(
+                  'Hinterlege deine Chess.com- und Lichess-Namen in den Einstellungen. So erkennt die App deine Züge und erstellt passende Fehlerkarten. Du kannst auch direkt eine PGN importieren.',
+                  'Add your Chess.com or Lichess usernames in Settings so the app recognizes your moves and creates mistake cards automatically, or import a PGN directly.',
+                )}
               </p>
-              <button className="btn-secondary" onClick={() => setIsSettingsOpen(true)} style={{ marginBottom: '12px' }}>Konten und Engine einrichten</button>
-              {!engineStatus.installed && <p style={{ maxWidth: '440px', textAlign: 'center', marginBottom: '12px' }}>Stockfish fehlt. Wähle in den Einstellungen die Engine-Datei, bevor du analysierst.</p>}
+              <button className="btn-secondary" onClick={() => setIsSettingsOpen(true)} style={{ marginBottom: '12px' }}>{tr('Konten und Engine einrichten', 'Set up accounts and engine')}</button>
+              {!engineStatus.installed && <p style={{ maxWidth: '440px', textAlign: 'center', marginBottom: '12px' }}>{tr('Stockfish fehlt. Wähle in den Einstellungen die Engine-Datei, bevor du analysierst.', 'Stockfish is missing. Select your engine executable in Settings before analyzing.')}</p>}
               <button className="btn-primary" onClick={() => setIsImportOpen(true)} style={{ padding: '12px 24px' }}>
                 <Plus size={18} />
-                <span>Erste Partie importieren</span>
+                <span>{tr('Erste Partie importieren', 'Import first game')}</span>
               </button>
             </div>
           )
@@ -1016,7 +1058,7 @@ export const App: React.FC = () => {
 
         {activeTab === 'analytics' && <div className="analytics-page">
           <StatisticsFilters filter={statisticsFilter} busy={statsLoading} onChange={value => { setStatisticsFilter(value); setPlayerStats(null); }} />
-          {statsLoading || initialLoading || (!playerStats && !statsError) ? <LoadingView>Fehler-Diagnostik wird berechnet …</LoadingView> : statsError ? <div role="alert">{statsError}</div> : (
+          {statsLoading || initialLoading || (!playerStats && !statsError) ? <LoadingView>{tr('Fehler-Diagnostik wird berechnet …', 'Computing diagnostics …')}</LoadingView> : statsError ? <div role="alert">{statsError}</div> : (
           <AnalyticsDashboard
             stats={playerStats}
             targetPlayer={settings.playerName}
@@ -1100,5 +1142,6 @@ export const App: React.FC = () => {
       )}
       </Suspense>
     </div>
+    </LanguageProvider>
   );
 };

@@ -1,6 +1,7 @@
 import React from 'react';
 import { MoveAnalysis } from '../types/chess';
 import { formatEval, moveCategory } from '../utils/analysis';
+import { useI18n } from '../utils/i18n';
 
 interface EvalChartProps {
   moves: MoveAnalysis[];
@@ -10,6 +11,7 @@ interface EvalChartProps {
 }
 
 export const EvalChart: React.FC<EvalChartProps> = ({ moves, currentPly, onSelectPly, compact = false }) => {
+  const { tr } = useI18n();
   if (!moves || moves.length === 0) {
     return null;
   }
@@ -62,10 +64,10 @@ export const EvalChart: React.FC<EvalChartProps> = ({ moves, currentPly, onSelec
       }}
     >
       <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: compact ? '2px' : '3px', fontSize: compact ? '0.67rem' : '0.72rem', lineHeight: 1.15, color: '#a8a6a0', fontWeight: 600 }}>
-        <span>Vorteilsverlauf</span>
+        <span>{tr('Vorteilsverlauf', 'Advantage Graph')}</span>
         {activeCoord && (
           <span style={{ color: '#ffffff' }}>
-            Zug {moves[currentPly - 1].moveNumber}
+            {tr('Zug', 'Move')} {moves[currentPly - 1].moveNumber}
             {moves[currentPly - 1].color === 'w' ? '. ' : '... '}
             {moves[currentPly - 1].san} ({formatEval(moves[currentPly - 1].evalAfter.scoreCp, moves[currentPly - 1].evalAfter.mate)})
           </span>

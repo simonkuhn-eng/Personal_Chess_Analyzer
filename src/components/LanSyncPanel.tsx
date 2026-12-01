@@ -3,6 +3,7 @@ import { Check, Copy, RefreshCw, Server, Smartphone, Usb, Wifi } from 'lucide-re
 import type { LanSyncStatus } from '../types/electron';
 import type { SyncSummary } from '../utils/lanSyncMerge';
 import { replaceLearningStorage, snapshotLearningStorage } from '../utils/learningStorage';
+import { useI18n } from '../utils/i18n';
 
 const PEER_IP_STORAGE_KEY = 'pca-lan-sync-peer-ip';
 
@@ -29,6 +30,7 @@ const inputStyle: React.CSSProperties = {
 };
 
 export const LanSyncPanel: React.FC<LanSyncPanelProps> = ({ compact = false, onSyncComplete }) => {
+  const { tr, lang } = useI18n();
   const [status, setStatus] = useState<LanSyncStatus | null>(null);
   const [peerIp, setPeerIp] = useState<string>(() => {
     try {
@@ -61,14 +63,17 @@ export const LanSyncPanel: React.FC<LanSyncPanelProps> = ({ compact = false, onS
       if (detail) {
         setMessage({
           kind: 'success',
-          text: `Abgleich mit ${detail.peerDeviceName}: ${detail.totalReviewCards} Fehlerkarten (${detail.reviewCardsUpdated} aktualisiert), ${detail.totalGames} Partien (+${detail.gamesAdded} neu).`,
+          text: tr(
+            `Abgleich mit ${detail.peerDeviceName}: ${detail.totalReviewCards} Fehlerkarten (${detail.reviewCardsUpdated} aktualisiert), ${detail.totalGames} Partien (+${detail.gamesAdded} neu).`,
+            `Synced with ${detail.peerDeviceName}: ${detail.totalReviewCards} mistake cards (${detail.reviewCardsUpdated} updated), ${detail.totalGames} games (+${detail.gamesAdded} new).`,
+          ),
         });
       }
       void loadStatus();
     };
     window.addEventListener('pca-lan-sync-applied', onApplied);
     return () => window.removeEventListener('pca-lan-sync-applied', onApplied);
-  }, [loadStatus]);
+  }, [loadStatus, tr]);
 
   const handleToggleServer = async () => {
     const api = window.electronAPI;
@@ -80,7 +85,7 @@ export const LanSyncPanel: React.FC<LanSyncPanelProps> = ({ compact = false, onS
     } catch (err) {
       setMessage({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'Heimnetz-Server konnte nicht umgeschaltet werden.',
+        text: err instanceof Error ? err.message : tr('Heimnetz-Server konnte nicht umgeschaltet werden.', 'Could not toggle local network server.'),
       });
     } finally {
       setServerBusy(false);
@@ -111,14 +116,17 @@ export const LanSyncPanel: React.FC<LanSyncPanelProps> = ({ compact = false, onS
       window.dispatchEvent(new CustomEvent('pca-lan-sync-applied', { detail: summary }));
       setMessage({
         kind: 'success',
-        text: `Erfolgreich mit ${summary.peerDeviceName} synchronisiert: ${summary.totalReviewCards} Fehlerkarten (${summary.reviewCardsUpdated} aktualisiert), ${summary.totalGames} Partien (+${summary.gamesAdded} neu).`,
+        text: tr(
+          `Erfolgreich mit ${summary.peerDeviceName} synchronisiert: ${summary.totalReviewCards} Fehlerkarten (${summary.reviewCardsUpdated} aktualisiert), ${summary.totalGames} Partien (+${summary.gamesAdded} neu).`,
+          `Successfully synced with ${summary.peerDeviceName}: ${summary.totalReviewCards} mistake cards (${summary.reviewCardsUpdated} updated), ${summary.totalGames} games (+${summary.gamesAdded} new).`,
+        ),
       });
       await loadStatus();
       onSyncComplete?.(summary);
     } catch (err) {
       setMessage({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'Synchronisierung fehlgeschlagen.',
+        text: err instanceof Error ? err.message : tr('Synchronisierung fehlgeschlagen.', 'Synchronization failed.'),
       });
     } finally {
       setBusy(false);
@@ -128,7 +136,13 @@ export const LanSyncPanel: React.FC<LanSyncPanelProps> = ({ compact = false, onS
   const handleSyncNow = async () => {
     const trimmed = peerIp.trim();
     if (!trimmed) {
-      setMessage({ kind: 'error', text: 'Bitte IP-Adresse des PCs im Heimnetz eingeben (z. B. 192.168.178.42).' });
+      setMessage({
+        kind: 'error',
+        text: tr(
+          'Bitte IP-Adresse des PCs im Heimnetz eingeben (z. B. 192.168.178.42).',
+          'Please enter the PC local network IP address (e.g. 192.168.178.42).',
+        ),
+      });
       return;
     }
     try {
@@ -151,7 +165,7 @@ export const LanSyncPanel: React.FC<LanSyncPanelProps> = ({ compact = false, onS
     } catch (err) {
       setMessage({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'ADB-Tunnel konnte nicht eingerichtet werden.',
+        text: err instanceof Error ? err.message : tr('ADB-Tunnel konnte nicht eingerichtet werden.', 'Could not set up ADB tunnel.'),
       });
     } finally {
       setAdbBusy(false);
@@ -172,7 +186,7 @@ export const LanSyncPanel: React.FC<LanSyncPanelProps> = ({ compact = false, onS
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <Wifi size={16} color="#81b64c" />
           <strong style={{ fontSize: compact ? '0.88rem' : '0.92rem', color: '#ffffff' }}>
-            PC ↔ Handy Heimnetz-Sync (Fehlerkarten & Partien)
+            {tr('PC ↔ Handy Heimnetz-Sync (Fehlerkarten & Partien)', 'PC ↔ Phone LAN Sync (Mistake Cards & Games)')}
           </strong>
         </div>
         {isDesktopHost && status && (
@@ -187,7 +201,7 @@ export const LanSyncPanel: React.FC<LanSyncPanelProps> = ({ compact = false, onS
             }}
           >
             <Server size={13} />
-            {status.running ? `Empfangsbereit (Port ${status.port})` : 'Server pausiert'}
+            {status.running ? `${tr('Empfangsbereit', 'Listening')} (Port ${status.port})` : tr('Server pausiert', 'Server paused')}
           </span>
         )}
       </div>
@@ -197,10 +211,13 @@ export const LanSyncPanel: React.FC<LanSyncPanelProps> = ({ compact = false, onS
           <div style={{ fontSize: '0.8rem', color: '#a8a6a0', lineHeight: 1.45, marginBottom: '8px' }}>
             {primaryAddress ? (
               <>
-                Diese Adresse in der Android-App (im selben WLAN) eingeben, um gelöste Fehlerkarten, Repertoires und Partien abzugleichen:
+                {tr(
+                  'Diese Adresse in der Android-App (im selben WLAN) eingeben, um gelöste Fehlerkarten, Repertoires und Partien abzugleichen:',
+                  'Enter this address in the Android app (same Wi-Fi) to sync mistake cards, repertoires, and games:',
+                )}
               </>
             ) : (
-              'Keine lokale WLAN-/LAN-IP erkannt. Stelle sicher, dass der PC mit deinem Heimnetz verbunden ist.'
+              tr('Keine lokale WLAN-/LAN-IP erkannt. Stelle sicher, dass der PC mit deinem Heimnetz verbunden ist.', 'No local Wi-Fi/LAN IP detected.')
             )}
           </div>
           {status.ips.length > 0 && (
@@ -214,7 +231,7 @@ export const LanSyncPanel: React.FC<LanSyncPanelProps> = ({ compact = false, onS
                     className="btn-secondary"
                     onClick={() => void handleCopy(addr)}
                     style={{ padding: '5px 10px', fontSize: '0.82rem', fontFamily: 'monospace' }}
-                    title="Adresse kopieren"
+                    title={tr('Adresse kopieren', 'Copy address')}
                   >
                     {copiedAddr === addr ? <Check size={13} color="#81b64c" /> : <Copy size={13} />}
                     <span>{addr}</span>
@@ -225,7 +242,7 @@ export const LanSyncPanel: React.FC<LanSyncPanelProps> = ({ compact = false, onS
           )}
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
             <span style={{ fontSize: '0.75rem', color: '#7d7b74' }}>
-              Bei erster Verbindung in der Windows-Firewall „Private Netzwerke zulassen“ bestätigen.
+              {tr('Bei erster Verbindung in der Windows-Firewall „Private Netzwerke zulassen“ bestätigen.', 'On first connection, allow "Private networks" in Windows Firewall.')}
             </span>
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
               {window.electronAPI?.lanSync?.prepareAdbSync && (
@@ -235,10 +252,10 @@ export const LanSyncPanel: React.FC<LanSyncPanelProps> = ({ compact = false, onS
                   onClick={() => void handlePrepareAdb()}
                   disabled={adbBusy}
                   style={{ padding: '5px 10px', fontSize: '0.78rem' }}
-                  title="Richtet automatisch adb reverse für das per USB verbundene Android-Gerät ein"
+                  title={tr('Richtet automatisch adb reverse für das per USB verbundene Android-Gerät ein', 'Automatically configures adb reverse for the USB-connected Android device')}
                 >
                   <Usb size={13} />
-                  <span>{adbBusy ? 'Prüfe USB …' : 'USB-Tunnel (ADB) aktivieren'}</span>
+                  <span>{adbBusy ? tr('Prüfe USB …', 'Checking USB…') : tr('USB-Tunnel (ADB) aktivieren', 'Enable USB tunnel (ADB)')}</span>
                 </button>
               )}
               <button
@@ -248,7 +265,7 @@ export const LanSyncPanel: React.FC<LanSyncPanelProps> = ({ compact = false, onS
                 disabled={serverBusy}
                 style={{ padding: '5px 10px', fontSize: '0.78rem' }}
               >
-                {status.running ? 'Server pausieren' : 'Server starten'}
+                {status.running ? tr('Server pausieren', 'Pause server') : tr('Server starten', 'Start server')}
               </button>
             </div>
           </div>
@@ -258,7 +275,7 @@ export const LanSyncPanel: React.FC<LanSyncPanelProps> = ({ compact = false, onS
       {!isDesktopHost && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '12px', padding: '10px 12px', background: '#161512', border: '1px solid #2e2b24', borderRadius: '8px' }}>
           <span style={{ fontSize: '0.78rem', color: '#a8a6a0', lineHeight: 1.4 }}>
-            Wenn dein Handy per USB-Kabel am offenen PC hängt (USB-Debugging aktiv), reicht ein Tipp ohne WLAN-IP:
+            {tr('Wenn dein Handy per USB-Kabel am offenen PC hängt (USB-Debugging aktiv), reicht ein Tipp ohne WLAN-IP:', 'If your phone is connected via USB to the PC (USB debugging enabled), one tap syncs without a Wi-Fi IP:')}
           </span>
           <button
             type="button"
@@ -268,7 +285,7 @@ export const LanSyncPanel: React.FC<LanSyncPanelProps> = ({ compact = false, onS
             style={{ padding: '9px 14px', justifyContent: 'center' }}
           >
             <Usb size={15} />
-            <span>{busy ? 'Synchronisiert …' : 'Per USB (ADB) mit PC syncen'}</span>
+            <span>{busy ? tr('Synchronisiert …', 'Syncing…') : tr('Per USB (ADB) mit PC syncen', 'Sync via USB (ADB)')}</span>
           </button>
         </div>
       )}
@@ -276,15 +293,15 @@ export const LanSyncPanel: React.FC<LanSyncPanelProps> = ({ compact = false, onS
       <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
         <label style={{ fontSize: '0.8rem', color: '#d0cec8', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}>
           <Smartphone size={14} color="#e69d00" />
-          <span>{isDesktopHost ? 'Oder mit anderem PC im Heimnetz abgleichen:' : 'PC-Adresse im Heim-WLAN:'}</span>
+          <span>{isDesktopHost ? tr('Oder mit anderem PC im Heimnetz abgleichen:', 'Or sync with another PC on the local network:') : tr('PC-Adresse im Heim-WLAN:', 'PC IP address on local Wi-Fi:')}</span>
         </label>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
           <input
             type="text"
             value={peerIp}
             onChange={(e) => setPeerIp(e.target.value)}
-            placeholder="z. B. 192.168.178.42"
-            aria-label="PC-IP-Adresse im Heimnetz"
+            placeholder={tr('z. B. 192.168.178.42', 'e.g. 192.168.178.42')}
+            aria-label={tr('PC-IP-Adresse im Heimnetz', 'PC IP address on local network')}
             style={{ ...inputStyle, flex: '1 1 180px' }}
           />
           <button
@@ -295,14 +312,14 @@ export const LanSyncPanel: React.FC<LanSyncPanelProps> = ({ compact = false, onS
             style={{ padding: '10px 16px', flexShrink: 0 }}
           >
             <RefreshCw size={15} className={busy ? 'te-spinner' : undefined} />
-            <span>{busy ? 'Synchronisiert …' : 'Jetzt synchronisieren'}</span>
+            <span>{busy ? tr('Synchronisiert …', 'Syncing…') : tr('Jetzt synchronisieren', 'Sync now')}</span>
           </button>
         </div>
       </div>
 
-      {status?.lastSync && !message && (
+              {status?.lastSync && !message && (
         <div style={{ fontSize: '0.78rem', color: '#a8a6a0', marginTop: '8px', lineHeight: 1.4 }}>
-          Letzter Heimnetz-Sync: {new Date(status.lastSync.syncedAt).toLocaleString('de-DE')} mit {status.lastSync.peerDeviceName} ({status.lastSync.totalReviewCards} Fehlerkarten, {status.lastSync.totalGames} Partien).
+          {tr('Letzter Heimnetz-Sync:', 'Last LAN sync:')} {new Date(status.lastSync.syncedAt).toLocaleString(lang === 'en' ? 'en-US' : 'de-DE')} · {status.lastSync.peerDeviceName} ({status.lastSync.totalReviewCards} {tr('Fehlerkarten', 'cards')}, {status.lastSync.totalGames} {tr('Partien', 'games')}).
         </div>
       )}
 
