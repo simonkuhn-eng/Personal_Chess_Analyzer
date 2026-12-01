@@ -1,0 +1,19 @@
+name: Feature Request
+description: Propose a new analysis, training, or UX improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or motivation
+      description: What chess study or analysis workflow would this improve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the expected UI or engine/coach behavior.
+    validations:
+      required: true
