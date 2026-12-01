@@ -32,4 +32,4 @@ npm run build
 ## Privacy & Licensing Notes
 
 - Never commit personal PGN archives, local SQLite/JSON backups, API keys, or Stockfish executables (`.gitignore` excludes common paths).
-- Application source code is MIT-licensed. Official Stockfish binaries used by desktop builds remain under GNU GPL v3.
+- This project is licensed under the GNU General Public License v3.0 (GPL-3.0-or-later), matching the bundled Stockfish binaries.

@@ -116,7 +116,7 @@ jobs:
           THIRD-PARTY NOTICES
           ===================
 
-          Personal Chess Analyzer itself is licensed under the MIT License (see LICENSE).
+          Personal Chess Analyzer is licensed under the GNU General Public License v3.0 (see LICENSE).
 
           1. Stockfish Chess Engine ($($env:STOCKFISH_TAG)) - resources/app/engine/stockfish.exe
              License: GNU General Public License v3 (see STOCKFISH-GPLv3-LICENSE.txt)

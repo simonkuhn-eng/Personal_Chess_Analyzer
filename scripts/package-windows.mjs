@@ -534,7 +534,7 @@ function main() {
     description: rootPkg.description || 'Personal Chess Analysis Desktop App',
     main: 'dist-electron/electron/main.js',
     author: rootPkg.author || '',
-    license: rootPkg.license || 'MIT',
+    license: rootPkg.license || 'GPL-3.0-or-later',
     dependencies: topLevelDeps,
   };
   fs.writeFileSync(path.join(appDir, 'package.json'), `${JSON.stringify(prodPackageJson, null, 2)}\n`, 'utf8');
