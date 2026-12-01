@@ -24,7 +24,7 @@
     "analysis"
   ],
   "author": "simonkuhn-eng",
-  "license": "MIT",
+  "license": "GPL-3.0-or-later",
   "dependencies": {
     "canvas-confetti": "^1.9.4",
     "chess.js": "^1.4.0",
