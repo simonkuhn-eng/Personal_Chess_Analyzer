@@ -13,11 +13,13 @@ An offline-first chess review and training app for Windows and Android. Import y
 
 ## Download
 
-All builds are compiled via GitHub Actions on the **[Releases page](https://github.com/simonkuhn-eng/Personal_Chess_Analyzer/releases/latest)** with `SHA256SUMS.txt` checksums:
+| Platform | Direct Download (Latest Release) | Notes |
+| --- | --- | --- |
+| **Windows (Installer)** | [PersonalChessAnalyzer-Windows-Setup.exe](https://github.com/simonkuhn-eng/Personal_Chess_Analyzer/releases/latest/download/PersonalChessAnalyzer-Windows-Setup.exe) | Setup wizard, Start Menu shortcut, clean uninstaller, Stockfish included |
+| **Windows (Portable)** | [PersonalChessAnalyzer-Windows-Portable.zip](https://github.com/simonkuhn-eng/Personal_Chess_Analyzer/releases/latest/download/PersonalChessAnalyzer-Windows-Portable.zip) | Extract and launch `PersonalChessAnalyzer.exe`, Stockfish included |
+| **Android** | [PersonalChessAnalyzer-Android.apk](https://github.com/simonkuhn-eng/Personal_Chess_Analyzer/releases/latest/download/PersonalChessAnalyzer-Android.apk) | Offline Stockfish WebAssembly, mistake drills, Wi-Fi/USB sync |
 
-- **Windows Installer (`...-win32-x64-Setup.exe`):** Guided setup wizard with Start Menu shortcut and clean uninstaller. Pre-bundled with official Stockfish — ready to run after installation.
-- **Windows Portable (`...-win32-x64.zip`):** Extract anywhere and run `PersonalChessAnalyzer.exe` without installing.
-- **Android (`...-android.apk`):** Offline Stockfish WebAssembly analysis, mistake drills, and local Wi-Fi/USB sync with Desktop.
+Verify checksums with [SHA256SUMS.txt](https://github.com/simonkuhn-eng/Personal_Chess_Analyzer/releases/latest/download/SHA256SUMS.txt) or browse [all releases](https://github.com/simonkuhn-eng/Personal_Chess_Analyzer/releases).
 
 > Unsigned open-source Windows builds trigger a SmartScreen warning on first launch (**More info → Run anyway**).
 

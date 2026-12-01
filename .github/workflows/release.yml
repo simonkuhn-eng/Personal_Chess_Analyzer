@@ -134,7 +134,7 @@ jobs:
           Set-Content -Path (Join-Path $outDir 'THIRD-PARTY-NOTICES.txt') -Value $notices -Encoding UTF8
 
           New-Item -ItemType Directory -Force -Path 'dist-release' | Out-Null
-          $zipOut = Join-Path (Resolve-Path 'dist-release').Path "PersonalChessAnalyzer-$($env:RELEASE_TAG)-win32-x64.zip"
+          $zipOut = Join-Path (Resolve-Path 'dist-release').Path 'PersonalChessAnalyzer-Windows-Portable.zip'
           if (Test-Path $zipOut) { Remove-Item -Force $zipOut }
 
           $sevenZip = Get-Command 7z -ErrorAction SilentlyContinue
@@ -177,7 +177,7 @@ jobs:
 
           $cleanVersion = ($env:RELEASE_TAG -replace '^v', '') -replace '[^0-9.].*$', ''
           if (-not $cleanVersion) { $cleanVersion = '1.0.0' }
-          $baseName = "PersonalChessAnalyzer-$($env:RELEASE_TAG)-win32-x64-Setup"
+          $baseName = 'PersonalChessAnalyzer-Windows-Setup'
 
           & $iscc "/DMyAppVersion=$cleanVersion" "/DMyOutputBaseFilename=$baseName" 'build\installer.iss'
           if ($LASTEXITCODE -ne 0) {
@@ -237,7 +237,7 @@ jobs:
       - name: Stage APK for release
         run: |
           mkdir -p dist-release
-          cp android-app/android/app/build/outputs/apk/debug/app-debug.apk "dist-release/PersonalChessAnalyzer-${RELEASE_TAG}-android.apk"
+          cp android-app/android/app/build/outputs/apk/debug/app-debug.apk "dist-release/PersonalChessAnalyzer-Android.apk"
           ls -lh dist-release
 
       - name: Upload Android APK artifact
@@ -276,10 +276,10 @@ jobs:
           ## Personal Chess Analyzer ${RELEASE_TAG}
 
           ### Downloads
-          - **Windows Installer (\`PersonalChessAnalyzer-${RELEASE_TAG}-win32-x64-Setup.exe\`):** Guided Windows setup wizard with Start Menu shortcut and clean uninstaller. Includes official Stockfish (${STOCKFISH_TAG}) pre-bundled (no admin rights required by default).
-          - **Windows Portable (\`PersonalChessAnalyzer-${RELEASE_TAG}-win32-x64.zip\`):** Unzip and launch \`PersonalChessAnalyzer.exe\` without installing. Includes official Stockfish (${STOCKFISH_TAG}).
+          - **Windows Installer (\`PersonalChessAnalyzer-Windows-Setup.exe\`):** Guided Windows setup wizard with Start Menu shortcut and clean uninstaller. Includes official Stockfish (${STOCKFISH_TAG}) pre-bundled (no admin rights required by default).
+          - **Windows Portable (\`PersonalChessAnalyzer-Windows-Portable.zip\`):** Unzip and launch \`PersonalChessAnalyzer.exe\` without installing. Includes official Stockfish (${STOCKFISH_TAG}).
             > **Note:** Since these open-source builds are not Authenticode-signed, Windows SmartScreen may show *"Windows protected your PC"*. Click **More info → Run anyway** to run.
-          - **Android App (\`PersonalChessAnalyzer-${RELEASE_TAG}-android.apk\`):** Offline Stockfish WebAssembly analysis, mistake cards, opening trainer, and LAN/USB sync.
+          - **Android App (\`PersonalChessAnalyzer-Android.apk\`):** Offline Stockfish WebAssembly analysis, mistake cards, opening trainer, and LAN/USB sync.
             > **Note:** Enable *"Install unknown apps"* on Android when sideloading the APK.
 
           ### Verification & License
