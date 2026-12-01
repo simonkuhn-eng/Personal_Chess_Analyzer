@@ -1,12 +1,23 @@
 # Personal Chess Analyzer
 
 [![CI](https://github.com/simonkuhn-eng/Personal_Chess_Analyzer/actions/workflows/ci.yml/badge.svg)](https://github.com/simonkuhn-eng/Personal_Chess_Analyzer/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/simonkuhn-eng/Personal_Chess_Analyzer?label=Download)](https://github.com/simonkuhn-eng/Personal_Chess_Analyzer/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178C6)
 ![Electron](https://img.shields.io/badge/Electron-Desktop-47848F)
 ![Android](https://img.shields.io/badge/Android-Capacitor-3DDC84)
 
 A local-first chess analysis, diagnostics, and spaced-repetition training app for Windows desktop and Android. Instead of just dumping engine centipawn numbers onto a board, it breaks down *why* a move went wrong, turns your own recurring mistakes into interactive board drills, and includes an optional Desktop AI Coach backed by real Stockfish tool calls.
+
+---
+
+## Download & Try (Pre-built Releases)
+
+Ready-to-run builds are published transparently via GitHub Actions on the **[Releases page](https://github.com/simonkuhn-eng/Personal_Chess_Analyzer/releases/latest)** alongside `SHA256SUMS.txt`:
+
+- **Windows (Portable ZIP):** Extract and launch `PersonalChessAnalyzer.exe` — no installer required and official **Stockfish** is pre-bundled.
+  *(Unsigned open-source builds trigger Windows SmartScreen on first launch: click **More info → Run anyway**.)*
+- **Android (APK):** Sideload the APK for offline WebAssembly Stockfish analysis, mistake flashcards, and local Wi-Fi/USB sync with Desktop.
 
 ---
 
@@ -98,14 +109,15 @@ npm run build
 npm run dev:electron
 ```
 
-### Build Windows Portable Package / Android Web Assets
+### Build Windows Portable Package / Android APK
 
 ```bash
 # Windows portable desktop bundle
 npm run package:win
 
-# Sync web bundle to Capacitor Android project
-npm run android:sync
+# Sync web bundle to Capacitor Android project & assemble APK (Windows)
+node android-app/sync-web-assets.mjs
+android-app\build-apk.bat
 ```
 
 > **Note on Desktop AI Move Coach:** The AI Coach panel is optional and available on Desktop when the `agy` CLI (`antigravity` / `agy`) is signed in on your machine. All core analysis, diagnostics, Chess.com/Lichess PGN imports, and training decks work completely offline without it.
