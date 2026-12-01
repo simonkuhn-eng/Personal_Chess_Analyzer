@@ -1,0 +1,257 @@
+name: Release Builds
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v1.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  STOCKFISH_TAG: sf_19
+
+jobs:
+  verify:
+    name: Verify Types & Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck TypeScript
+        run: npm run typecheck
+
+      - name: Run regression suite
+        run: npm test
+
+      - name: Run AI Coach tests
+        run: npx tsx tests/aiCoach.mts
+
+      - name: Run Training Deck tests
+        run: npx tsx tests/trainingDeckUpgrade.mts
+
+  build-windows:
+    name: Build Windows Portable ZIP
+    runs-on: windows-latest
+    needs: verify
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download Electron runtime binary
+        run: node node_modules/electron/install.js
+
+      - name: Download official Stockfish Windows binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zipPath = Join-Path $env:RUNNER_TEMP 'stockfish.zip'
+          $extractDir = Join-Path $env:RUNNER_TEMP 'stockfish'
+          $url = "https://github.com/official-stockfish/Stockfish/releases/download/$($env:STOCKFISH_TAG)/stockfish-windows-x86-64-universal.zip"
+          Write-Host "Downloading Stockfish from $url"
+          Invoke-WebRequest -Uri $url -OutFile $zipPath
+          if (Test-Path $extractDir) { Remove-Item -Recurse -Force $extractDir }
+          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+
+          $exe = Get-ChildItem -Path $extractDir -Recurse -Filter '*.exe' | Select-Object -First 1
+          if (-not $exe) {
+            throw "No .exe binary found inside downloaded Stockfish archive."
+          }
+          New-Item -ItemType Directory -Force -Path 'engine' | Out-Null
+          Copy-Item -Path $exe.FullName -Destination 'engine\stockfish.exe' -Force
+
+          $copying = Get-ChildItem -Path $extractDir -Recurse -Filter 'Copying.txt' | Select-Object -First 1
+          if ($copying) {
+            Copy-Item -Path $copying.FullName -Destination 'engine\STOCKFISH-GPLv3-LICENSE.txt' -Force
+          }
+
+          if (-not (Test-Path 'engine\stockfish.exe')) {
+            throw "engine\stockfish.exe missing after copy."
+          }
+          Write-Host "Bundled Stockfish from $($exe.Name)"
+
+      - name: Build & verify Windows standalone package
+        run: npm run package:win
+
+      - name: Package portable ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $outDir = 'release\PersonalChessAnalyzer-win32-x64'
+          Copy-Item 'LICENSE' -Destination $outDir -Force
+          Copy-Item 'README.md' -Destination $outDir -Force
+          if (Test-Path 'engine\STOCKFISH-GPLv3-LICENSE.txt') {
+            Copy-Item 'engine\STOCKFISH-GPLv3-LICENSE.txt' -Destination $outDir -Force
+          }
+
+          $notices = @"
+          THIRD-PARTY NOTICES
+          ===================
+
+          Personal Chess Analyzer itself is licensed under the MIT License (see LICENSE).
+
+          1. Stockfish Chess Engine ($($env:STOCKFISH_TAG)) - resources/app/engine/stockfish.exe
+             License: GNU General Public License v3 (see STOCKFISH-GPLv3-LICENSE.txt)
+             Source archive: https://github.com/official-stockfish/Stockfish/archive/refs/tags/$($env:STOCKFISH_TAG).tar.gz
+             Upstream release: https://github.com/official-stockfish/Stockfish/releases/tag/$($env:STOCKFISH_TAG)
+
+          2. Stockfish WebAssembly (public/stockfish.js & public/stockfish.wasm.js)
+             Derived from niklasf/stockfish.js / Stockfish under GNU GPLv3.
+
+          3. Bundled npm runtime libraries
+             - chess.js (BSD-2-Clause)
+             - Electron (MIT License)
+             - lucide-react (ISC License)
+          "@
+          Set-Content -Path (Join-Path $outDir 'THIRD-PARTY-NOTICES.txt') -Value $notices -Encoding UTF8
+
+          New-Item -ItemType Directory -Force -Path 'dist-release' | Out-Null
+          $zipOut = Join-Path (Resolve-Path 'dist-release').Path "PersonalChessAnalyzer-$($env:RELEASE_TAG)-win32-x64.zip"
+          if (Test-Path $zipOut) { Remove-Item -Force $zipOut }
+
+          $sevenZip = Get-Command 7z -ErrorAction SilentlyContinue
+          if ($sevenZip) {
+            Push-Location 'release'
+            & 7z a -tzip -mx=7 $zipOut 'PersonalChessAnalyzer-win32-x64'
+            if ($LASTEXITCODE -ne 0) { throw "7z failed with exit code $LASTEXITCODE" }
+            Pop-Location
+          } else {
+            Compress-Archive -Path $outDir -DestinationPath $zipOut -CompressionLevel Optimal
+          }
+
+          if (-not (Test-Path $zipOut)) {
+            throw "Failed to create Windows release ZIP: $zipOut"
+          }
+          Get-Item $zipOut | Select-Object Name, Length
+
+      - name: Upload Windows ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: dist-release/*.zip
+
+  build-android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    needs: verify
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Install dependencies & build web bundle
+        run: |
+          npm ci
+          npm run build
+          node android-app/sync-web-assets.mjs
+
+      - name: Assemble Android APK
+        working-directory: android-app/android
+        run: gradle assembleDebug --no-daemon
+
+      - name: Stage APK for release
+        run: |
+          mkdir -p dist-release
+          cp android-app/android/app/build/outputs/apk/debug/app-debug.apk "dist-release/PersonalChessAnalyzer-${RELEASE_TAG}-android.apk"
+          ls -lh dist-release
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release
+          path: dist-release/*.apk
+
+  publish-release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: [build-windows, build-android]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        run: |
+          cd release-artifacts
+          sha256sum PersonalChessAnalyzer-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+          cat > "$NOTES_FILE" <<EOF
+          ## Personal Chess Analyzer ${RELEASE_TAG}
+
+          ### Downloads
+          - **Windows Portable (\`PersonalChessAnalyzer-${RELEASE_TAG}-win32-x64.zip\`):** Unzip and launch \`PersonalChessAnalyzer.exe\`. Includes official Stockfish (${STOCKFISH_TAG}) pre-bundled — no installation required.
+            > **Note:** Since this open-source build is not Authenticode-signed, Windows SmartScreen may show *"Windows protected your PC"*. Click **More info → Run anyway** to launch.
+          - **Android App (\`PersonalChessAnalyzer-${RELEASE_TAG}-android.apk\`):** Debug-signed APK with offline analysis, mistake cards, opening trainer, and LAN/USB sync.
+            > **Note:** Enable *"Install unknown apps"* on Android when sideloading the APK.
+
+          ### Verification & Third-Party Notices
+          - Verify integrity with \`SHA256SUMS.txt\` (\`sha256sum -c SHA256SUMS.txt\`).
+          - Bundled Windows Stockfish binary comes from [official-stockfish/Stockfish ${STOCKFISH_TAG}](https://github.com/official-stockfish/Stockfish/releases/tag/${STOCKFISH_TAG}) (GNU GPLv3, license + \`THIRD-PARTY-NOTICES.txt\` included in the ZIP archive).
+          - Exact Stockfish ${STOCKFISH_TAG} source code archive: [\`${STOCKFISH_TAG}.tar.gz\`](https://github.com/official-stockfish/Stockfish/archive/refs/tags/${STOCKFISH_TAG}.tar.gz).
+          EOF
+
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" release-artifacts/* --clobber
+            gh release edit "${RELEASE_TAG}" --title "Personal Chess Analyzer ${RELEASE_TAG}" --notes-file "$NOTES_FILE"
+          else
+            gh release create "${RELEASE_TAG}" release-artifacts/* \
+              --title "Personal Chess Analyzer ${RELEASE_TAG}" \
+              --notes-file "$NOTES_FILE"
+          fi

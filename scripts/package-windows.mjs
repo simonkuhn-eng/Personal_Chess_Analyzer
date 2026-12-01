@@ -470,6 +470,17 @@ function main() {
   // 2. Voraussetzungs-Checks
   const electronDistDir = path.join(ROOT_DIR, 'node_modules', 'electron', 'dist');
   const electronExe = path.join(electronDistDir, 'electron.exe');
+  const electronInstaller = path.join(ROOT_DIR, 'node_modules', 'electron', 'install.js');
+  if (!fs.existsSync(electronExe) && fs.existsSync(electronInstaller)) {
+    logStep('2a', 'Lade fehlende Electron-Runtime nach (node node_modules/electron/install.js)...');
+    const installRes = spawnSync(process.execPath, [electronInstaller], {
+      cwd: ROOT_DIR,
+      stdio: 'inherit',
+    });
+    if (installRes.status !== 0) {
+      fail(`Electron-Download fehlgeschlagen (Exit-Code ${installRes.status}).`);
+    }
+  }
   if (!fs.existsSync(electronExe)) {
     fail(`Electron-Runtime nicht gefunden unter "${electronExe}". Bitte "npm install" ausführen.`);
   }
